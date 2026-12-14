@@ -10,36 +10,51 @@ uses: StavBenSimchon/github-actions/.github/actions/build-push-docker@main
 
 ### `build-push-docker`
 
-Builds a Docker image and pushes it to GHCR, then prunes old versions.
+Builds a Docker image and pushes it to GHCR.
 
 | input | default | what |
 |---|---|---|
 | `token` | — | `${{ github.token }}` (needs `packages: write`) |
-| `cleanup-token` | `""` | optional PAT (`read:packages` + `delete:packages`) for pruning |
 | `image-name` | repo name | image name under `ghcr.io/<owner>/` |
 | `dockerfile` | `Dockerfile` | path to Dockerfile |
 | `context` | `.` | build context |
 | `target` | `""` | multi-stage target (e.g. `web`) |
 | `extra-tags` | `""` | comma separated extra tags |
-| `keep` | `3` | how many newest versions to keep |
 | `registry` | `ghcr.io` | registry |
 
 Tags pushed automatically: `sha-<short>`, `latest` (on default branch), `vX.Y.Z` + `X.Y.Z` (on git tags).
+Old versions are **not** pruned here — run [`cleanup-images`](#cleanup-images) on a schedule.
 
 ### `publish-helm`
 
 If a `helm/` directory exists (containing `Chart.yaml`), packages the chart and
-pushes it to `oci://ghcr.io/<owner>/<repo>/charts`. If there is no `helm/`
+pushes it to `oci://ghcr.io/<owner>/<repo>/charts` (i.e. the chart package ends up
+at `ghcr.io/<owner>/<repo>/charts/<chart-name>`). If there is no `helm/`
 directory the action does nothing (safe to use in every repo).
-Prunes old chart versions, same `keep` behavior.
+Old chart versions are **not** pruned here — run [`cleanup-images`](#cleanup-images) on a schedule.
 
 | input | default | what |
 |---|---|---|
 | `token` | — | `${{ github.token }}` (needs `packages: write`) |
-| `cleanup-token` | `""` | optional PAT for pruning |
 | `chart-dir` | `helm` | directory with `Chart.yaml` |
-| `keep` | `3` | how many newest chart versions to keep |
 | `registry` | `ghcr.io` | registry |
+
+Note: the action runs plain `helm package`, so run `helm dependency update <chart-dir>`
+first if the chart has dependencies.
+
+### `cleanup-images`
+
+Prunes old versions of GHCR packages (container images **and** OCI helm charts —
+both are "container" packages to the REST API). Keeps the newest `keep`
+**non-release** versions of each package; versions tagged `v...` are never
+deleted. Best-effort: cleanup never fails the caller.
+
+| input | default | what |
+|---|---|---|
+| `token` | — | `${{ github.token }}` (needs `packages: write`) |
+| `cleanup-token` | `""` | optional PAT (`read:packages` + `delete:packages`) for pruning |
+| `packages` | — | comma separated package names under `ghcr.io/<owner>/` |
+| `keep` | `3` | how many newest non-release versions to keep |
 
 ## Usage example
 
@@ -62,16 +77,40 @@ jobs:
       - uses: StavBenSimchon/github-actions/.github/actions/build-push-docker@main
         with:
           token: ${{ github.token }}
-          cleanup-token: ${{ secrets.GHCR_CLEANUP_TOKEN }}   # optional
-          keep: "3"
 
   helm:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - run: helm dependency update helm   # only if the chart has dependencies
       - uses: StavBenSimchon/github-actions/.github/actions/publish-helm@main
         with:
           token: ${{ github.token }}
+```
+
+Cleanup on a schedule:
+
+```yaml
+name: Cleanup Images & Charts
+on:
+  schedule:
+    - cron: "0 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: StavBenSimchon/github-actions/.github/actions/cleanup-images@main
+        with:
+          token: ${{ github.token }}
+          cleanup-token: ${{ secrets.GHCR_CLEANUP_TOKEN }}   # optional
+          packages: my-app,my-app/backend,my-app/charts/my-app
+          keep: "3"
 ```
 
 ### `sync-upstream`

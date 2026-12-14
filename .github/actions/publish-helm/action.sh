@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Package the chart in helm/ and push it to GHCR as an OCI chart, then prune old versions.
+# Package the chart in helm/ and push it to the registry as an OCI chart.
 set -euo pipefail
 
 CHART_DIR="${CHART_DIR:-helm}"
@@ -25,7 +25,3 @@ for pkg in "$OUT"/*.tgz; do
   echo "Pushing $(basename "$pkg") -> oci://${REGISTRY}/${REPO}/charts"
   helm push "$pkg" "oci://${REGISTRY}/${REPO}/charts"
 done
-
-# keep only the newest $KEEP chart versions
-KEEP="$KEEP" TOKEN="$TOKEN" CLEANUP_TOKEN="$CLEANUP_TOKEN" \
-  bash "${GITHUB_ACTION_PATH}/prune.sh" "${REPO}/charts/${CHART_NAME}"

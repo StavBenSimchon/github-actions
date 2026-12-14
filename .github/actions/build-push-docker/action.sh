@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build Docker image, push to registry, prune old versions.
+# Build Docker image and push it to the registry.
 set -euo pipefail
 
 OWNER="${GITHUB_REPOSITORY%%/*}"
@@ -42,7 +42,3 @@ echo "Building ${IMAGE} -> ${TAGS[*]}"
 # would make keep-N pruning count garbage instead of real images
 docker buildx build --push --provenance=false --sbom=false "${BUILD[@]}" "${TAGS[@]}" "$CONTEXT"
 echo "Pushed ${IMAGE} (sha-${SHORT_SHA})"
-
-# keep only the newest $KEEP versions (package name = owner/image, no registry)
-KEEP="$KEEP" TOKEN="$TOKEN" CLEANUP_TOKEN="$CLEANUP_TOKEN" \
-  bash "${GITHUB_ACTION_PATH}/prune.sh" "${OWNER}/${IMAGE_NAME}"

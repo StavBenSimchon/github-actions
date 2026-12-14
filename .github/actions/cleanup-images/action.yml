@@ -1,0 +1,28 @@
+name: "Cleanup GHCR packages"
+description: "Prune old versions of GHCR packages (container images and OCI helm charts), keeping the newest N non-release versions. Release versions (v* tags) are never deleted."
+inputs:
+  token:
+    description: "GitHub token with read:packages (packages:write allows deletion)"
+    required: true
+  cleanup-token:
+    description: "Optional classic PAT with read:packages + delete:packages. Needed to prune user-owned packages where GITHUB_TOKEN may lack delete rights."
+    required: false
+    default: ""
+  packages:
+    description: "Comma separated package names under ghcr.io/<owner>/ (e.g. 'myapp/backend,myapp/frontend,myapp/charts/myapp')"
+    required: true
+  keep:
+    description: "How many newest non-release versions to keep per package"
+    required: false
+    default: "3"
+runs:
+  using: "composite"
+  steps:
+    - name: Prune old versions
+      shell: bash
+      env:
+        TOKEN: ${{ inputs.token }}
+        CLEANUP_TOKEN: ${{ inputs.cleanup-token }}
+        PACKAGES: ${{ inputs.packages }}
+        KEEP: ${{ inputs.keep }}
+      run: bash "${{ github.action_path }}/action.sh"
