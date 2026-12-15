@@ -23,5 +23,22 @@ echo "$TOKEN" | helm registry login "$REGISTRY" -u "$GITHUB_ACTOR" --password-st
 
 for pkg in "$OUT"/*.tgz; do
   echo "Pushing $(basename "$pkg") -> oci://${REGISTRY}/${REPO}/charts"
-  helm push "$pkg" "oci://${REGISTRY}/${REPO}/charts"
+  # First push to a brand new GHCR repo can fail with
+  #   Error: failed to perform "Tag" on destination: sha256:...: not found
+  # The registry accepts the manifest but does not serve it back yet
+  # (propagation delay, see helm/helm#31348). The push is idempotent
+  # (same content digest), so just retry.
+  pushed=""
+  for attempt in 1 2 3; do
+    if helm push "$pkg" "oci://${REGISTRY}/${REPO}/charts"; then
+      pushed=1
+      break
+    fi
+    echo "  push attempt ${attempt} failed - retrying in ${attempt}0s"
+    sleep "${attempt}0"
+  done
+  if [ -z "$pushed" ]; then
+    echo "ERROR: could not push $(basename "$pkg") after 3 attempts" >&2
+    exit 1
+  fi
 done
