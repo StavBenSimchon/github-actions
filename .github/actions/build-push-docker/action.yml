@@ -20,6 +20,10 @@ inputs:
     description: "Multi-stage build target. Empty = default stage"
     required: false
     default: ""
+  platforms:
+    description: "Target platforms, comma separated (e.g. linux/amd64,linux/arm64). Empty = native only"
+    required: false
+    default: ""
   extra-tags:
     description: "Comma separated extra tags"
     required: false
@@ -31,6 +35,14 @@ inputs:
 runs:
   using: "composite"
   steps:
+    - name: Set up QEMU
+      if: ${{ inputs.platforms != '' }}
+      uses: docker/setup-qemu-action@v3
+
+    - name: Set up Docker Buildx
+      if: ${{ inputs.platforms != '' }}
+      uses: docker/setup-buildx-action@v3
+
     - name: Build and push
       shell: bash
       env:
@@ -39,6 +51,7 @@ runs:
         DOCKERFILE: ${{ inputs.dockerfile }}
         CONTEXT: ${{ inputs.context }}
         TARGET: ${{ inputs.target }}
+        PLATFORMS: ${{ inputs.platforms }}
         EXTRA_TAGS: ${{ inputs.extra-tags }}
         REGISTRY: ${{ inputs.registry }}
       run: bash "${{ github.action_path }}/action.sh"

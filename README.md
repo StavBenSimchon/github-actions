@@ -19,6 +19,7 @@ Builds a Docker image and pushes it to GHCR.
 | `dockerfile` | `Dockerfile` | path to Dockerfile |
 | `context` | `.` | build context |
 | `target` | `""` | multi-stage target (e.g. `web`) |
+| `platforms` | `""` | comma separated platforms, e.g. `linux/amd64,linux/arm64` (empty = native only) |
 | `extra-tags` | `""` | comma separated extra tags |
 | `registry` | `ghcr.io` | registry |
 

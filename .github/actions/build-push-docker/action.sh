@@ -37,6 +37,10 @@ if [ -n "$TARGET" ]; then
   BUILD+=(--target "$TARGET")
 fi
 
+if [ -n "${PLATFORMS:-}" ]; then
+  BUILD+=(--platform "$PLATFORMS")
+fi
+
 echo "Building ${IMAGE} -> ${TAGS[*]}"
 # --provenance=false: attestations count as extra "versions" in GHCR and
 # would make keep-N pruning count garbage instead of real images
