@@ -12,9 +12,13 @@ inputs:
     description: "Comma separated package names under ghcr.io/<owner>/ (e.g. 'myapp/backend,myapp/frontend,myapp/charts/myapp')"
     required: true
   keep:
-    description: "How many newest non-release versions to keep per package"
+    description: "How many newest non-release top-level versions to keep per package"
     required: false
     default: "3"
+  dry-run:
+    description: "List what would be deleted without deleting anything"
+    required: false
+    default: "0"
 runs:
   using: "composite"
   steps:
@@ -25,4 +29,5 @@ runs:
         CLEANUP_TOKEN: ${{ inputs.cleanup-token }}
         PACKAGES: ${{ inputs.packages }}
         KEEP: ${{ inputs.keep }}
+        DRY_RUN: ${{ inputs.dry-run }}
       run: bash "${{ github.action_path }}/action.sh"

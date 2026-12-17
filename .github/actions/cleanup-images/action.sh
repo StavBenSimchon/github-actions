@@ -1,7 +1,13 @@
 #!/usr/bin/env bash
 # Prune old versions of GHCR packages (container images and OCI helm charts).
-# - Keeps the newest $KEEP non-release versions of each package.
-# - Versions carrying a release tag (v...) are never deleted.
+#
+# - Multi-arch aware: an index (manifest list) is one artifact; its platform
+#   manifests are children and are only deleted together with their index, so a
+#   retained tag can never be broken by pruning.
+# - Keeps the newest $KEEP non-release top-level artifacts; versions tagged v...
+#   are never deleted.
+# - DRY_RUN=1 lists what would be deleted without deleting anything.
+# - Fail-safe: any version whose manifest cannot be inspected is kept.
 # - Best-effort: cleanup never fails the caller.
 set -uo pipefail
 
@@ -15,6 +21,8 @@ if [ -z "${PACKAGES// }" ]; then
   echo "No packages given - nothing to do."
   exit 0
 fi
+
+REG_USER="${GITHUB_ACTOR:-ci}"
 
 # GitHub names container packages inconsistently across endpoints;
 # try every known base + name form and use the first that answers.
@@ -44,6 +52,38 @@ probe() {
   return 1
 }
 
+# Resolve a version to its manifest digest and classify it via the registry API.
+# Prints "<digest> <kind: index|leaf|unknown> <children...>".
+REG_PATH=""
+REG_TOKEN=""
+classify() {
+  local name="$1" digest resp kids
+  digest="$name"
+  if [[ "$digest" != sha256:* ]]; then
+    digest=$(curl -sSI -H "Authorization: Bearer ${REG_TOKEN}" \
+      "https://ghcr.io/v2/${REG_PATH}/manifests/${name}" \
+      | tr -d '\r' | awk 'tolower($1)=="docker-content-digest:"{print $2}')
+  fi
+  if [[ "$digest" != sha256:* ]]; then
+    echo "$name unknown"
+    return
+  fi
+  resp=$(curl -sS -H "Authorization: Bearer ${REG_TOKEN}" \
+    -H "Accept: application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.oci.image.manifest.v1+json" \
+    "https://ghcr.io/v2/${REG_PATH}/manifests/${digest}")
+  kids=$(echo "$resp" | jq -r 'if (.manifests? // []) | length > 0 then [.manifests[].digest] | join(" ") else "" end' 2>/dev/null || true)
+  if [ -z "$kids" ] && ! echo "$resp" | jq -e '.config? and .layers?' >/dev/null 2>&1 \
+     && ! echo "$resp" | jq -e '.layers?' >/dev/null 2>&1; then
+    echo "$digest unknown"
+    return
+  fi
+  if [ -n "$kids" ]; then
+    echo "$digest index $kids"
+  else
+    echo "$digest leaf"
+  fi
+}
+
 IFS=',' read -ra PKGS <<< "$PACKAGES"
 
 for raw in "${PKGS[@]}"; do
@@ -51,7 +91,7 @@ for raw in "${PKGS[@]}"; do
   [ -z "$PKG" ] && continue
   PKG="${PKG,,}"   # GHCR package names are lowercase
 
-  echo "=== ${PKG}: keeping newest ${KEEP} non-release versions ==="
+  echo "=== ${PKG}: keeping newest ${KEEP} non-release top-level artifacts ==="
   BASE=""; NAME=""; ENC=""; LAST_ERR=""
 
   for attempt in 1 2 3; do
@@ -77,26 +117,74 @@ for raw in "${PKGS[@]}"; do
     PAGE=$((PAGE + 1))
   done
 
-  RELEASES=$(echo "$VERSIONS" | jq '[ .[] | select((.metadata.container.tags // []) | any(test("^v"))) ] | length')
-  echo "  $(echo "$VERSIONS" | jq 'length') version(s), ${RELEASES} release(s) kept forever"
+  # registry credentials for manifest inspection
+  REG_PATH="${OWNER,,}/${PKG}"
+  REG_TOKEN=$(curl -sS -u "${REG_USER}:${TOKEN_USE}" \
+    "https://ghcr.io/token?service=ghcr.io&scope=repository:${REG_PATH}:pull" | jq -r '.token // empty')
 
-  # delete everything past the newest $KEEP non-release versions
-  DELETE_IDS=$(echo "$VERSIONS" | jq -r --argjson keep "$KEEP" '
-    map(. + { release: ((.metadata.container.tags // []) | any(test("^v"))) })
-    | map(select(.release == false))
-    | sort_by(.created_at)
-    | reverse
-    | .[$keep:]
-    | .[].id
+  # classify every version: keyed by version name -> {digest, kind, children}
+  META="{}"
+  while IFS=$'\t' read -r n d0; do
+    [ -z "$n" ] && continue
+    if [ -z "$REG_TOKEN" ]; then
+      line="$d0 unknown"
+    else
+      line="$(classify "$n")"
+    fi
+    digest=$(echo "$line" | cut -d' ' -f1)
+    kind=$(echo "$line" | cut -d' ' -f2)
+    kids=$(echo "$line" | cut -d' ' -f3-)
+    META=$(jq -n --argjson m "$META" --arg n "$n" --arg d "$digest" --arg k "$kind" --arg kids "$kids" \
+      '$m + {($n): {digest: $d, kind: $k, children: ($kids | split(" ") | map(select(length > 0)))}}')
+  done < <(echo "$VERSIONS" | jq -r '.[] | [(.name // ""), (.metadata.container.digest // "")] | @tsv')
+
+  # select deletion candidates (fail-safe: unknown manifests are kept)
+  SELECTION=$(jq -n --argjson versions "$VERSIONS" --argjson meta "$META" --argjson keep "$KEEP" '
+    ($versions | map(. + {
+        digest: ($meta[(.name // "")].digest // .name),
+        kind: ($meta[(.name // "")].kind // "unknown"),
+        kids: ($meta[(.name // "")].children // []),
+        tags: (.metadata.container.tags // []),
+        created: .created_at
+    })) as $vs
+    | ([ $vs[] | .kids[] ] | unique) as $children
+    | ($vs | map(select((.digest as $d | $children | index($d)) == null))) as $tops
+    | (reduce ($vs[] | select(.kind == "index")) as $v ({};
+        reduce $v.kids[] as $c (.;
+          .[$c] = ((.[$c] // []) + [$v.digest])
+        ))) as $parents
+    | ($tops
+       | map(. + {release: (.tags | any(test("^v"))), safe: (.kind != "unknown")})
+       | sort_by(.created) | reverse
+      ) as $sorted
+    | ([ $sorted[] | select(.release == false and .safe) ][$keep:] | map(.digest)) as $del_digests
+    | ([ $children[]
+         | . as $c
+         | select(($parents[$c] // []) as $ps | ($ps | length) > 0 and ($ps | all(. as $p | $del_digests | index($p) != null)))
+       ]) as $del_children
+    | ([ $vs[] | select(.digest as $d | ($del_digests | index($d)) != null or ($del_children | index($d)) != null) | .id ]) as $del_ids
+    | {delete_ids: $del_ids,
+       kept_releases: ([ $sorted[] | select(.release == true) ] | length),
+       total: ($vs | length)}
   ')
 
-  if [ -z "$DELETE_IDS" ]; then
+  DEL_IDS=$(echo "$SELECTION" | jq -r '.delete_ids[]?')
+  echo "  $(echo "$SELECTION" | jq -r '.total') version(s), $(echo "$SELECTION" | jq -r '.kept_releases') release(s) kept forever"
+
+  if [ -z "$DEL_IDS" ]; then
     echo "  nothing to delete."
     continue
   fi
 
-  echo "  deleting $(echo "$DELETE_IDS" | wc -w) version(s)..."
-  for ID in $DELETE_IDS; do
+  COUNT=$(echo "$DEL_IDS" | wc -l)
+  if [ "${DRY_RUN:-0}" = "1" ]; then
+    echo "  DRY RUN: would delete ${COUNT} version(s):"
+    echo "$DEL_IDS" | sed 's/^/    /'
+    continue
+  fi
+
+  echo "  deleting ${COUNT} version(s)..."
+  for ID in $DEL_IDS; do
     CODE=$(curl -sS -o /tmp/cleanup-resp.json -w "%{http_code}" -X DELETE "${AUTH[@]}" \
       "${API}/${BASE}/packages/container/${ENC}/versions/${ID}")
     if [ "$CODE" = "204" ] || [ "$CODE" = "200" ]; then
