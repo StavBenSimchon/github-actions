@@ -55,7 +55,12 @@ deleted. Best-effort: cleanup never fails the caller.
 | `token` | — | `${{ github.token }}` (needs `packages: write`) |
 | `cleanup-token` | `""` | optional PAT (`read:packages` + `delete:packages`) for pruning |
 | `packages` | — | comma separated package names under `ghcr.io/<owner>/` |
-| `keep` | `3` | how many newest non-release versions to keep |
+| `keep` | `3` | how many newest non-release top-level versions to keep (`0` = delete the whole package) |
+| `dry-run` | `0` | `1` = only list what would be deleted |
+
+Multi-arch aware: a manifest index counts as one artifact and its platform
+manifests are only deleted together with it, so pruning can never break a
+retained tag.
 
 ## Usage example
 

@@ -180,6 +180,9 @@ for raw in "${PKGS[@]}"; do
   if [ "${DRY_RUN:-0}" = "1" ]; then
     echo "  DRY RUN: would delete ${COUNT} version(s):"
     echo "$DEL_IDS" | sed 's/^/    /'
+    if [ "$KEEP" = "0" ]; then
+      echo "  DRY RUN: would delete the whole package ${PKG}"
+    fi
     continue
   fi
 
@@ -193,6 +196,18 @@ for raw in "${PKGS[@]}"; do
       echo "    WARN: cannot delete version ${ID} (HTTP ${CODE}: $(jq -r '.message // ""' /tmp/cleanup-resp.json 2>/dev/null))"
     fi
   done
+
+  # keep=0 means the package itself should not exist; delete it whole
+  # (GHCR refuses to remove a package's last tagged version one by one)
+  if [ "$KEEP" = "0" ]; then
+    CODE=$(curl -sS -o /tmp/cleanup-resp.json -w "%{http_code}" -X DELETE "${AUTH[@]}" \
+      "${API}/${BASE}/packages/container/${ENC}")
+    if [ "$CODE" = "204" ] || [ "$CODE" = "200" ]; then
+      echo "  deleted package ${PKG}"
+    else
+      echo "  WARN: cannot delete package ${PKG} (HTTP ${CODE}: $(jq -r '.message // ""' /tmp/cleanup-resp.json 2>/dev/null))"
+    fi
+  fi
 done
 
 exit 0
