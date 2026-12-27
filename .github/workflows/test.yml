@@ -28,7 +28,10 @@ jobs:
           docker run --rm \
             -v "$PWD:/repo" -w /repo \
             koalaman/shellcheck@sha256:c9a9cafadb136460fb5a362f6d111427486be1762adb3493d80a56a53c1cc00f \
-            .github/actions/*/action.sh tests/image-security/test-action.sh
+            .github/actions/*/action.sh \
+            tests/image-security/test-action.sh \
+            tests/image-security/test-artifact-retry.sh \
+            tests/image-security/verify-workflow-artifacts.sh
 
   image-security:
     name: image-security
@@ -47,6 +50,9 @@ jobs:
       - name: Test action metadata contracts
         run: python tests/image-security/test_action_metadata.py -v
 
+      - name: Test artifact availability retry regression
+        run: bash tests/image-security/test-artifact-retry.sh
+
       - name: Test report, baseline, blocking, error, and path handling
         run: bash tests/image-security/test-action.sh
 
@@ -61,6 +67,9 @@ jobs:
 
   composite-consumer:
     name: composite-consumer
+    permissions:
+      actions: read
+      contents: read
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -82,20 +91,16 @@ jobs:
           fail-on-findings: "false"
           retention-days: "7"
 
-      - name: Download successful reports
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: composite-success
-          path: ${{ runner.temp }}/composite-success
-
       - name: Verify successful reports
+        env:
+          REPORT_DIR: ${{ steps.successful-consumer.outputs.report-dir }}
         run: |
           jq -e '.Results[0].Vulnerabilities[0].VulnerabilityID == "MOCK-1"' \
-            "${RUNNER_TEMP}/composite-success/trivy.json"
+            "${REPORT_DIR}/trivy.json"
           jq -e '.spdxVersion == "SPDX-2.3"' \
-            "${RUNNER_TEMP}/composite-success/sbom.spdx.json"
+            "${REPORT_DIR}/sbom.spdx.json"
           jq -e '.status == "disabled"' \
-            "${RUNNER_TEMP}/composite-success/baseline-report.json"
+            "${REPORT_DIR}/baseline-report.json"
 
       - name: Consume composite action in blocking mode
         id: blocking-consumer
@@ -111,24 +116,19 @@ jobs:
         if: always()
         run: test "${{ steps.blocking-consumer.outcome }}" = "failure"
 
-      - name: Download blocking reports
-        if: always()
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: composite-blocking
-          path: ${{ runner.temp }}/composite-blocking
-
       - name: Verify blocking reports
         if: always()
+        env:
+          REPORT_DIR: ${{ steps.blocking-consumer.outputs.report-dir }}
         run: |
           jq -e '.Results[0].Vulnerabilities[0].VulnerabilityID == "MOCK-1"' \
-            "${RUNNER_TEMP}/composite-blocking/trivy.json"
+            "${REPORT_DIR}/trivy.json"
           jq -e '.Results[0].Secrets[0].RuleID == "mock-secret"' \
-            "${RUNNER_TEMP}/composite-blocking/trivy.json"
+            "${REPORT_DIR}/trivy.json"
           jq -e '.spdxVersion == "SPDX-2.3"' \
-            "${RUNNER_TEMP}/composite-blocking/sbom.spdx.json"
+            "${REPORT_DIR}/sbom.spdx.json"
           jq -e '.status == "disabled"' \
-            "${RUNNER_TEMP}/composite-blocking/baseline-report.json"
+            "${REPORT_DIR}/baseline-report.json"
 
       - name: Consume composite action with a new finding
         id: baseline-new
@@ -199,13 +199,6 @@ jobs:
           trivy-image: image-security-mock-trivy:composite
           retention-days: "0"
 
-      - name: Download baseline composite reports
-        if: always()
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          pattern: composite-baseline-*
-          path: ${{ runner.temp }}/composite-baselines
-
       - name: Verify baseline composite outcomes
         if: always()
         run: |
@@ -224,37 +217,49 @@ jobs:
 
       - name: Verify baseline composite reports
         if: always()
+        env:
+          NEW_REPORT_DIR: ${{ steps.baseline-new.outputs.report-dir }}
+          UNEXPIRED_REPORT_DIR: ${{ steps.baseline-unexpired.outputs.report-dir }}
+          EXPIRED_REPORT_DIR: ${{ steps.baseline-expired.outputs.report-dir }}
+          MALFORMED_REPORT_DIR: ${{ steps.baseline-malformed.outputs.report-dir }}
+          INFRASTRUCTURE_REPORT_DIR: ${{ steps.baseline-infrastructure.outputs.report-dir }}
         run: |
-          for name in new unexpired expired malformed infrastructure; do
-            report="${RUNNER_TEMP}/composite-baselines/composite-baseline-${name}"
+          for report in \
+            "${NEW_REPORT_DIR}" \
+            "${UNEXPIRED_REPORT_DIR}" \
+            "${EXPIRED_REPORT_DIR}" \
+            "${MALFORMED_REPORT_DIR}" \
+            "${INFRASTRUCTURE_REPORT_DIR}"; do
             test -s "${report}/trivy.json"
             test -s "${report}/sbom.spdx.json"
             test -s "${report}/baseline-report.json"
           done
           jq -e '.status == "fail" and .summary.new == 1' \
-            "${RUNNER_TEMP}/composite-baselines/composite-baseline-new/baseline-report.json"
+            "${NEW_REPORT_DIR}/baseline-report.json"
           jq -e '.status == "pass" and .summary.baselined == 1 and .findings[0].review.owner == "security-review"' \
-            "${RUNNER_TEMP}/composite-baselines/composite-baseline-unexpired/baseline-report.json"
+            "${UNEXPIRED_REPORT_DIR}/baseline-report.json"
           jq -e '.status == "fail" and .summary.expired == 1' \
-            "${RUNNER_TEMP}/composite-baselines/composite-baseline-expired/baseline-report.json"
+            "${EXPIRED_REPORT_DIR}/baseline-report.json"
           jq -e '.status == "error"' \
-            "${RUNNER_TEMP}/composite-baselines/composite-baseline-malformed/baseline-report.json"
+            "${MALFORMED_REPORT_DIR}/baseline-report.json"
           jq -e '.status == "error" and (.error | contains("status 42"))' \
-            "${RUNNER_TEMP}/composite-baselines/composite-baseline-infrastructure/baseline-report.json"
+            "${INFRASTRUCTURE_REPORT_DIR}/baseline-report.json"
 
-      - name: Attempt to download incomplete security reports
+      - name: Verify incomplete reports and retention validation
         if: always()
-        continue-on-error: true
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: composite-missing-reports
-          path: ${{ runner.temp }}/composite-missing-reports
-
-      - name: Verify incomplete uploads and retention validation
-        if: always()
+        env:
+          MISSING_REPORT_DIR: ${{ steps.missing-reports.outputs.report-dir }}
         run: |
           test "${{ steps.missing-reports.outcome }}" = "failure"
           test "${{ steps.invalid-retention.outcome }}" = "failure"
-          test ! -e "${RUNNER_TEMP}/composite-missing-reports/trivy.json"
-          test ! -e "${RUNNER_TEMP}/composite-missing-reports/sbom.spdx.json"
-          test ! -e "${RUNNER_TEMP}/composite-missing-reports/baseline-report.json"
+          test ! -e "${MISSING_REPORT_DIR}/trivy.json"
+          test ! -e "${MISSING_REPORT_DIR}/sbom.spdx.json"
+          test -s "${MISSING_REPORT_DIR}/baseline-report.json"
+
+      - name: Verify artifact availability and retention with bounded retries
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: bash tests/image-security/verify-workflow-artifacts.sh
