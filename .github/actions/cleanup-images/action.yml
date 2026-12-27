@@ -1,51 +1,37 @@
-name: "Cleanup GHCR packages"
-description: "Prune old GHCR packages with multi-arch protection. Unknown manifests or inconsistent graphs skip all deletion for the affected package."
+name: "Cleanup GHCR packages (disabled)"
+description: "automatic deletion disabled pending safety audit. Every invocation fails before any API request, including dry-run."
 inputs:
   token:
-    description: "GitHub token with read:packages (packages:write allows deletion)"
-    required: true
+    description: "Deprecated and ignored while automatic deletion is disabled"
+    required: false
+    default: ""
   cleanup-token:
-    description: "Optional classic PAT with read:packages + delete:packages. Needed to prune user-owned packages where GITHUB_TOKEN may lack delete rights."
+    description: "Deprecated and ignored while automatic deletion is disabled"
     required: false
     default: ""
   packages:
-    description: "Comma separated package names under ghcr.io/<owner>/ (e.g. 'myapp/backend,myapp/frontend,myapp/charts/myapp')"
-    required: true
+    description: "Deprecated and ignored while automatic deletion is disabled"
+    required: false
+    default: ""
   keep:
-    description: "How many newest unprotected non-release top-level versions to keep per package"
+    description: "Deprecated and ignored while automatic deletion is disabled"
     required: false
     default: "3"
   dry-run:
-    description: "List what would be deleted without deleting anything"
+    description: "Deprecated; read-only graph reporting is also disabled pending safety audit"
     required: false
     default: "0"
   protected-tags:
-    description: "Optional comma-separated exact tag names to protect in addition to v* tags and keep"
+    description: "Deprecated and ignored while automatic deletion is disabled"
     required: false
     default: ""
   protected-digests:
-    description: "Optional comma-separated sha256 manifest digests to protect; multi-arch indexes and children are kept as a unit"
+    description: "Deprecated and ignored while automatic deletion is disabled"
     required: false
     default: ""
-outputs:
-  deletion-plan:
-    description: "Compact JSON deletion plan up to 512 KiB (empty for larger plans; use deletion-plan-file)"
-    value: ${{ steps.cleanup.outputs.deletion-plan }}
-  deletion-plan-file:
-    description: "Path to the formatted JSON deletion-plan report"
-    value: ${{ steps.cleanup.outputs.deletion-plan-file }}
 runs:
   using: "composite"
   steps:
-    - name: Prune old versions
-      id: cleanup
+    - name: Refuse automatic deletion pending safety audit
       shell: bash
-      env:
-        TOKEN: ${{ inputs.token }}
-        CLEANUP_TOKEN: ${{ inputs.cleanup-token }}
-        PACKAGES: ${{ inputs.packages }}
-        KEEP: ${{ inputs.keep }}
-        DRY_RUN: ${{ inputs.dry-run }}
-        PROTECTED_TAGS: ${{ inputs.protected-tags }}
-        PROTECTED_DIGESTS: ${{ inputs.protected-digests }}
       run: bash "${{ github.action_path }}/action.sh"

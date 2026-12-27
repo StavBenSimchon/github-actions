@@ -27,6 +27,6 @@ Canonical cross-repository guidance:
 - Consumers must pin reusable actions to a full commit SHA with a version comment. Mutable branch references such as `@main` are not approved for privileged workflows.
 - `build-push-docker` and `publish-helm` require appropriate GHCR package permission. Helm consumers must resolve locked dependencies before packaging.
 - `image-security` must not mount the Docker socket; reports are uploaded in report and blocking modes, while infrastructure failures still fail.
-- `cleanup-images` is best-effort, preserves `v...` releases, and handles multi-arch artifacts as a unit.
+- `cleanup-images` is disabled pending a safety audit. Every invocation, including dry-run, fails before any API request; do not re-enable deletion without an independent audit.
 - `sync-upstream` must document that pushes made with `GITHUB_TOKEN` do not trigger subsequent workflows.
 - Keep reusable behavior generic and update `home-platform-docs` when action changes alter the cross-repository delivery or security flow.
