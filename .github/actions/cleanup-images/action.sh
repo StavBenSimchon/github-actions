@@ -179,7 +179,7 @@ for raw in "${PKGS[@]}"; do
   COUNT=$(echo "$DEL_IDS" | wc -l)
   if [ "${DRY_RUN:-0}" = "1" ]; then
     echo "  DRY RUN: would delete ${COUNT} version(s):"
-    echo "$DEL_IDS" | sed 's/^/    /'
+    while IFS= read -r ID; do printf '    %s\n' "$ID"; done <<< "$DEL_IDS"
     if [ "$KEEP" = "0" ]; then
       echo "  DRY RUN: would delete the whole package ${PKG}"
     fi

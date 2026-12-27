@@ -1,0 +1,9 @@
+FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
+
+ARG MOCK_SCAN_STATUS=0
+ARG MOCK_REPORT_KIND=mixed
+ENV MOCK_SCAN_STATUS=${MOCK_SCAN_STATUS} \
+    MOCK_REPORT_KIND=${MOCK_REPORT_KIND}
+WORKDIR /mock
+COPY mock_trivy.py ./
+ENTRYPOINT ["python", "/mock/mock_trivy.py"]

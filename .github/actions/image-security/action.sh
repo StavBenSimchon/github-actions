@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# Scan a local image without mounting the Docker socket into Trivy.
+set -euo pipefail
+
+: "${IMAGE:?IMAGE is required}"
+: "${ARTIFACT_NAME:?ARTIFACT_NAME is required}"
+: "${GITHUB_OUTPUT:?GITHUB_OUTPUT is required}"
+
+if [[ "${RUNNER_OS:-Linux}" != "Linux" ]]; then
+  echo "image-security requires a Linux runner with Linux Docker" >&2
+  exit 2
+fi
+
+SEVERITY="${SEVERITY:-HIGH,CRITICAL}"
+SCANNERS="${SCANNERS:-vuln,secret}"
+FAIL_ON_FINDINGS="${FAIL_ON_FINDINGS:-false}"
+IGNORE_UNFIXED="${IGNORE_UNFIXED:-false}"
+TRIVY_IMAGE="${TRIVY_IMAGE:-aquasec/trivy@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36}"
+RUNNER_TEMP="${RUNNER_TEMP:-/tmp}"
+
+if [[ ! "${ARTIFACT_NAME}" =~ ^[A-Za-z0-9._-]+$ || "${ARTIFACT_NAME}" == .* ]]; then
+  echo "ARTIFACT_NAME must be a non-hidden name containing only letters, numbers, dots, underscores, and hyphens" >&2
+  exit 2
+fi
+
+BASE_DIR="${RUNNER_TEMP}/image-security"
+WORK_DIR="${BASE_DIR}/${ARTIFACT_NAME}"
+CACHE_DIR="${RUNNER_TEMP}/trivy-cache"
+mkdir -p "${BASE_DIR}" "${WORK_DIR}" "${CACHE_DIR}"
+BASE_REAL=$(cd "${BASE_DIR}" && pwd -P)
+WORK_REAL=$(cd "${WORK_DIR}" && pwd -P)
+if [[ "${WORK_REAL}" != "${BASE_REAL}"/* ]]; then
+  echo "ARTIFACT_NAME resolves outside the report directory" >&2
+  exit 2
+fi
+WORK_DIR="${WORK_REAL}"
+
+rm -f "${WORK_DIR}/image.tar" "${WORK_DIR}/trivy.json" "${WORK_DIR}/sbom.spdx.json"
+trap 'rm -f "${WORK_DIR}/image.tar"' EXIT
+
+printf 'report-dir=%s\n' "${WORK_DIR}" >> "${GITHUB_OUTPUT}"
+
+SCAN_EXIT_CODE=0
+if [[ "${FAIL_ON_FINDINGS}" == "true" ]]; then
+  SCAN_EXIT_CODE=1
+fi
+
+IGNORE_FLAGS=()
+if [[ "${IGNORE_UNFIXED}" == "true" ]]; then
+  IGNORE_FLAGS+=(--ignore-unfixed)
+fi
+
+docker save --output "${WORK_DIR}/image.tar" "${IMAGE}"
+
+set +e
+docker run --rm \
+  -v "${WORK_DIR}:/artifacts" \
+  -v "${CACHE_DIR}:/root/.cache" \
+  "${TRIVY_IMAGE}" \
+  image --input /artifacts/image.tar \
+  --scanners "${SCANNERS}" \
+  --severity "${SEVERITY}" \
+  "${IGNORE_FLAGS[@]}" \
+  --format json --output /artifacts/trivy.json \
+  --exit-code "${SCAN_EXIT_CODE}"
+SCAN_STATUS=$?
+set -e
+
+# Generate the SBOM even when findings made the scan fail.
+docker run --rm \
+  -v "${WORK_DIR}:/artifacts" \
+  -v "${CACHE_DIR}:/root/.cache" \
+  "${TRIVY_IMAGE}" \
+  image --input /artifacts/image.tar \
+  --scanners vuln --format spdx-json --output /artifacts/sbom.spdx.json
+
+exit "${SCAN_STATUS}"

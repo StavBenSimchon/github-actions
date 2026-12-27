@@ -1,0 +1,107 @@
+name: Test
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  static:
+    name: static
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Actionlint
+        run: |
+          docker run --rm \
+            -v "$PWD:/repo" -w /repo \
+            rhysd/actionlint@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 \
+            .github/workflows/*.yml
+
+      - name: ShellCheck
+        run: |
+          docker run --rm \
+            -v "$PWD:/repo" -w /repo \
+            koalaman/shellcheck@sha256:c9a9cafadb136460fb5a362f6d111427486be1762adb3493d80a56a53c1cc00f \
+            .github/actions/*/action.sh tests/image-security/test-action.sh
+
+  image-security:
+    name: image-security
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Check mock syntax
+        run: python -c 'import ast; ast.parse(open("tests/mock-trivy/mock_trivy.py").read())'
+
+      - name: Test report, blocking, error, and path handling
+        run: bash tests/image-security/test-action.sh
+
+  composite-consumer:
+    name: composite-consumer
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Build fixture and mock images
+        run: |
+          docker build --tag image-security-fixture:composite --file tests/fixtures/Dockerfile tests/fixtures
+          docker build --tag image-security-mock-trivy:composite tests/mock-trivy
+
+      - name: Consume composite action successfully
+        id: successful-consumer
+        uses: ./.github/actions/image-security
+        with:
+          image: image-security-fixture:composite
+          artifact-name: composite-success
+          trivy-image: image-security-mock-trivy:composite
+          fail-on-findings: "false"
+
+      - name: Download successful reports
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: composite-success
+          path: ${{ runner.temp }}/composite-success
+
+      - name: Verify successful reports
+        run: |
+          jq -e '.Results[0].Vulnerabilities[0].VulnerabilityID == "MOCK-1"' \
+            "${RUNNER_TEMP}/composite-success/trivy.json"
+          jq -e '.spdxVersion == "SPDX-2.3"' \
+            "${RUNNER_TEMP}/composite-success/sbom.spdx.json"
+
+      - name: Consume composite action in blocking mode
+        id: blocking-consumer
+        continue-on-error: true
+        uses: ./.github/actions/image-security
+        with:
+          image: image-security-fixture:composite
+          artifact-name: composite-blocking
+          trivy-image: image-security-mock-trivy:composite
+          fail-on-findings: "true"
+
+      - name: Verify blocking outcome
+        if: always()
+        run: test "${{ steps.blocking-consumer.outcome }}" = "failure"
+
+      - name: Download blocking reports
+        if: always()
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: composite-blocking
+          path: ${{ runner.temp }}/composite-blocking
+
+      - name: Verify blocking reports
+        if: always()
+        run: |
+          jq -e '.Results[0].Vulnerabilities[0].VulnerabilityID == "MOCK-1"' \
+            "${RUNNER_TEMP}/composite-blocking/trivy.json"
+          jq -e '.Results[0].Secrets[0].RuleID == "mock-secret"' \
+            "${RUNNER_TEMP}/composite-blocking/trivy.json"
+          jq -e '.spdxVersion == "SPDX-2.3"' \
+            "${RUNNER_TEMP}/composite-blocking/sbom.spdx.json"

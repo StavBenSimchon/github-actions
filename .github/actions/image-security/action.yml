@@ -1,0 +1,61 @@
+name: "Image security reports"
+description: "Scan a local container image with Trivy, generate an SPDX SBOM, and upload security reports"
+inputs:
+  image:
+    description: "Local container image reference to scan"
+    required: true
+  artifact-name:
+    description: "Name of the uploaded artifact and report directory"
+    required: true
+  severity:
+    description: "Comma-separated vulnerability severities to report"
+    required: false
+    default: "HIGH,CRITICAL"
+  fail-on-findings:
+    description: "Fail when Trivy reports matching vulnerabilities or exposed secrets"
+    required: false
+    default: "false"
+  scanners:
+    description: "Comma-separated Trivy scanners to enable"
+    required: false
+    default: "vuln,secret"
+  ignore-unfixed:
+    description: "Exclude vulnerabilities without a fixed version"
+    required: false
+    default: "false"
+  upload-artifact:
+    description: "Upload the JSON vulnerability report and SPDX SBOM"
+    required: false
+    default: "true"
+  trivy-image:
+    description: "Trivy image reference, pinned by digest by default"
+    required: false
+    default: "aquasec/trivy@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36"
+outputs:
+  report-dir:
+    description: "Directory containing trivy.json and sbom.spdx.json"
+    value: ${{ steps.security.outputs.report-dir }}
+runs:
+  using: "composite"
+  steps:
+    - id: security
+      shell: bash
+      env:
+        IMAGE: ${{ inputs.image }}
+        ARTIFACT_NAME: ${{ inputs.artifact-name }}
+        SEVERITY: ${{ inputs.severity }}
+        FAIL_ON_FINDINGS: ${{ inputs.fail-on-findings }}
+        SCANNERS: ${{ inputs.scanners }}
+        IGNORE_UNFIXED: ${{ inputs.ignore-unfixed }}
+        TRIVY_IMAGE: ${{ inputs.trivy-image }}
+      run: bash "${{ github.action_path }}/action.sh"
+
+    - name: Upload security reports
+      if: ${{ always() && inputs.upload-artifact == 'true' && steps.security.outputs.report-dir != '' }}
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      with:
+        name: ${{ inputs.artifact-name }}
+        path: |
+          ${{ steps.security.outputs.report-dir }}/trivy.json
+          ${{ steps.security.outputs.report-dir }}/sbom.spdx.json
+        if-no-files-found: error
