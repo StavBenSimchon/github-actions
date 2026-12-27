@@ -7,14 +7,17 @@ import subprocess
 import tempfile
 import threading
 import unittest
+from urllib.parse import parse_qs, urlsplit
 
 from mock_ghcr import (
     LIVE_CHILDREN,
-    OLD,
     OLD_CHILDREN,
     PREVIOUS,
     PREVIOUS_CHILDREN,
+    digest,
     make_server,
+    set_versions,
+    version,
 )
 
 
@@ -52,8 +55,11 @@ class CleanupImagesTest(unittest.TestCase):
                 "DRY_RUN": dry_run,
                 "PROTECTED_TAGS": tags,
                 "PROTECTED_DIGESTS": digests,
-                "API": endpoint,
-                "REGISTRY_API": endpoint,
+                "CLEANUP_IMAGES_API_URL": endpoint,
+                "CLEANUP_IMAGES_REGISTRY_URL": endpoint,
+                # Generic inherited variables must never redirect credentials.
+                "API": "http://127.0.0.1:1",
+                "REGISTRY_API": "http://127.0.0.1:1",
             }
         )
         process = subprocess.run(
@@ -62,6 +68,7 @@ class CleanupImagesTest(unittest.TestCase):
             text=True,
             env=environment,
             check=False,
+            timeout=20,
         )
         self.assertEqual(process.returncode, 0, process.stderr + process.stdout)
         output = {}
@@ -96,6 +103,42 @@ class CleanupImagesTest(unittest.TestCase):
             for method, path in self.server.state.requests
             if method == "DELETE"
         ]
+
+    def version_delete_ids(self):
+        return [
+            int(urlsplit(path).path.rsplit("/", 1)[-1])
+            for path in self.delete_requests()
+            if "/versions/" in urlsplit(path).path
+        ]
+
+    def requested_pages(self):
+        pages = []
+        for method, request in self.server.state.requests:
+            parsed = urlsplit(request)
+            if (
+                method == "GET"
+                and "/packages/container/" in parsed.path
+                and parsed.path.endswith("/versions")
+            ):
+                pages.append(int(parse_qs(parsed.query).get("page", ["1"])[0]))
+        return pages
+
+    def use_nested_index(self):
+        outer = digest("e")
+        inner = digest("f")
+        leaf = digest("7")
+        versions = [
+            version(1, "outer", outer, ["outer"], "2026-03-01T00:00:00Z"),
+            version(2, inner, inner, [], "2026-02-01T00:00:00Z"),
+            version(3, leaf, leaf, [], "2026-01-01T00:00:00Z"),
+        ]
+        manifests = {
+            outer: {"manifests": [{"digest": inner}]},
+            inner: {"manifests": [{"digest": leaf}]},
+            leaf: {"config": {}, "layers": []},
+        }
+        set_versions(self.server.state, versions, manifests)
+        return outer, inner, leaf
 
     def test_defaults_preserve_release_and_multi_arch_selection(self):
         _, report, _ = self.run_action()
@@ -175,6 +218,91 @@ class CleanupImagesTest(unittest.TestCase):
             any("/versions/" not in path for path in self.delete_requests())
         )
         self.assertEqual(self.plans(report)["v1.0.0"]["result"], "deleted-package")
+
+    def use_paginated_versions(self, count):
+        versions = [
+            version(
+                1000 + index,
+                f"tag{index:03d}",
+                "sha256:" + f"{index:064x}",
+                [],
+                "2026-01-01T00:00:00Z",
+            )
+            for index in range(count)
+        ]
+        set_versions(self.server.state, versions, {})
+        self.server.state.registry_token = ""
+
+    def test_pagination_terminates_on_the_current_page_length(self):
+        for count in (100, 101):
+            with self.subTest(count=count):
+                self.server.state.requests = []
+                self.use_paginated_versions(count)
+                _, report, _ = self.run_action()
+                self.assertEqual(self.package(report)["total"], count)
+                self.assertEqual(self.requested_pages(), [1, 1, 2])
+
+    def test_page_failure_skips_deletion_and_terminates(self):
+        self.use_paginated_versions(100)
+        self.server.state.page_failures[2] = 500
+        process, report, _ = self.run_action(dry_run="0")
+        self.assertEqual(process.returncode, 0)
+        self.assertEqual(report["status"], "error")
+        self.assertEqual(self.package(report)["package_action"], "error")
+        self.assertEqual(self.requested_pages(), [1, 1, 2])
+        self.assertEqual(self.delete_requests(), [])
+
+    def test_unknown_child_manifest_is_not_deleted(self):
+        unknown_child = OLD_CHILDREN[0]
+        self.server.state.unknown_digests.add(unknown_child)
+        _, report, _ = self.run_action(dry_run="0")
+        plan = self.plans(report)[unknown_child]
+        self.assertEqual(plan["action"], "keep")
+        self.assertIn("unknown-manifest", plan["reasons"])
+        self.assertNotIn(plan["id"], self.version_delete_ids())
+
+    def test_children_are_not_deleted_when_parent_delete_fails(self):
+        self.server.state.delete_failures.add(2)
+        _, report, _ = self.run_action(dry_run="0")
+        deleted_ids = self.version_delete_ids()
+        plans = self.plans(report)
+        for child in PREVIOUS_CHILDREN:
+            self.assertNotIn(plans[child]["id"], deleted_ids)
+            self.assertEqual(plans[child]["result"], "skipped-parent-error")
+        for child in OLD_CHILDREN:
+            self.assertIn(plans[child]["id"], deleted_ids)
+            self.assertEqual(plans[child]["result"], "deleted")
+
+    def test_nested_index_protection_is_transitive_and_noop_plan_is_explicit(self):
+        outer, inner, leaf = self.use_nested_index()
+        _, report, _ = self.run_action(keep="0", digests=leaf)
+        plans = self.plans(report)
+        self.assertEqual(self.deleted_names(report), set())
+        self.assertIn("protected-multi-arch", plans["outer"]["reasons"])
+        self.assertIn("protected-multi-arch", plans[inner]["reasons"])
+        self.assertIn("protected-digest", plans[leaf]["reasons"])
+        self.assertEqual(self.package(report)["package_action"], "skipped-protected")
+        self.assertTrue(report["warnings"])
+        self.assertEqual(outer, plans["outer"]["digest"])
+
+    def test_nested_index_deletes_parents_before_descendants(self):
+        _, inner, leaf = self.use_nested_index()
+        _, report, _ = self.run_action(keep="0", dry_run="0")
+        self.assertEqual(self.version_delete_ids(), [1, 2, 3])
+        # Legacy keep=0 subsequently deletes the package and marks every plan.
+        self.assertEqual(self.plans(report)[inner]["result"], "deleted-package")
+        self.assertEqual(self.plans(report)[leaf]["result"], "deleted-package")
+
+    def test_effectively_empty_protections_preserve_legacy_keep_zero(self):
+        _, report, _ = self.run_action(
+            keep="0", dry_run="0", tags=", ,", digests="\t\t"
+        )
+        self.assertEqual(report["protected_tags"], [])
+        self.assertEqual(report["protected_digests"], [])
+        self.assertEqual(self.package(report)["package_action"], "deleted")
+        self.assertTrue(
+            any("/versions/" not in path for path in self.delete_requests())
+        )
 
     def test_invalid_protected_digest_skips_all_deletion_but_remains_best_effort(self):
         process, report, _ = self.run_action(dry_run="0", digests="not-a-digest")

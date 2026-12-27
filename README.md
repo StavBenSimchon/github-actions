@@ -80,10 +80,10 @@ The versioned schema is [`baseline.schema.json`](.github/actions/image-security/
 Fingerprints are SHA-256 hashes (prefixed with `sha256:`) of compact, key-sorted UTF-8 JSON identities:
 
 - vulnerability: `type`, `id` (`VulnerabilityID`), `target` (`Target`), `package` (`PkgName`), and `version` (`InstalledVersion`);
-- secret: `type`, `id` (`RuleID`), `target`, `start_line` (`StartLine`), and `end_line` (`EndLine`);
-- misconfiguration: `type`, `id` (`ID`), `target`, `avd_id` (`AVDID`), and `query` (`Query`).
+- secret: `type`, `id` (`RuleID`), `target`, `start_line` (`StartLine`), `end_line` (`EndLine`), and `occurrence` (a domain-separated SHA-256 of `Match`, falling back to `Code`);
+- misconfiguration: `type`, `id` (`ID`), `target`, `avd_id` (`AVDID`), `query` (`Query`), `resource`, `provider`, `service`, `start_line`, and `end_line` (from `IacMetadata`, with line fallback to `CauseMetadata`).
 
-The simplest way to onboard is to run once with an empty baseline, then copy each reviewed fingerprint from `baseline-report.json` into the consumer-owned baseline. The evaluation report never copies secret `Code` or `Match` values. Reports are uploaded in reporting, blocking, and baseline-error modes when the scan produced them. Artifact names must be non-hidden and cannot traverse outside the report directory; missing reports fail the upload step.
+The simplest way to onboard is to run once with an empty baseline, then copy each reviewed fingerprint from `baseline-report.json` into the consumer-owned baseline. The evaluation report never copies secret `Code`, `Match`, or their occurrence digest. Credential rotation therefore produces a new fingerprint. Secrets without `Match`/`Code`, and misconfigurations without resource or line metadata, have `baselinable: false` and always remain new/blocking rather than risking a shared exception. All three reports must be present and non-empty before upload; incomplete artifacts are rejected and are not uploaded. Artifact names must be non-hidden and cannot traverse outside the report directory.
 
 ### `build-push-docker`
 
@@ -145,14 +145,18 @@ records operational errors in the deletion plan instead of failing the caller.
 
 Multi-arch aware: a manifest index counts as one artifact and its platform
 manifests are only deleted together with it. Protecting an index digest or tag
-retains its children; protecting a child digest also retains its parent index
-and siblings. Unknown manifests are kept, and a package-list failure skips that
+retains its descendants; protecting a child digest also retains every ancestor
+index and siblings, including nested OCI indexes. Unknown child manifests are
+kept. Descendants are deleted outer-to-inner only after every parent deletion
+succeeds; otherwise they are retained as `skipped-parent-error`. Pagination
+terminates on the current page length, and a package-list failure skips that
 package without deletion. Explicit protections are **additive** to `keep`.
-When both new inputs are absent, selection and legacy `keep=0` behavior are
-unchanged: after version deletion, `keep=0` deletes the whole package. When
-either protection input is supplied, whole-package deletion is skipped with a
-warning so it cannot bypass explicit protections or release/unknown-version
-keeps; only unprotected version deletion is attempted best-effort.
+When normalized protection lists are empty, selection and legacy `keep=0`
+behavior are unchanged: after version deletion, `keep=0` deletes the whole
+package. When either protection input is non-empty, whole-package deletion is
+skipped with a warning (including no-op plans) so it cannot bypass explicit
+protections or release/unknown-version keeps; only unprotected version deletion
+is attempted best-effort.
 
 The report has `schema_version`, `status`, `keep`, `dry_run`, the normalized
 protection inputs, `packages`, `warnings`, and `errors`. Each package contains
@@ -161,7 +165,8 @@ protection inputs, `packages`, `warnings`, and `errors`. Each package contains
 `digest`, `kind`, `tags`, `action` (`keep`/`delete`), `reasons` (for example
 `release-tag`, `protected-tag`, `protected-digest`, `protected-multi-arch`,
 `retention-keep`, or `unknown-manifest`), and `result` (`kept`, `would-delete`,
-`deleted`, `deleted-package`, `would-delete-package`, `pending`, or `error`).
+`deleted`, `deleted-package`, `would-delete-package`, `skipped-parent-error`,
+`pending`, or `error`).
 
 Invalid `keep` or protected digest input skips all deletion and returns an
 `error` plan with exit zero. Package probe/list, registry, manifest, delete, and

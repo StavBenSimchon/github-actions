@@ -54,6 +54,65 @@ def vulnerability_report(severity="HIGH"):
     }
 
 
+def secret_report(match=None, code=None):
+    finding = {
+        "RuleID": "mock-secret",
+        "Severity": "CRITICAL",
+        "StartLine": 3,
+        "EndLine": 3,
+    }
+    if match is not None:
+        finding["Match"] = match
+    if code is not None:
+        finding["Code"] = code
+    return {"Results": [{"Target": "fixture-target", "Secrets": [finding]}]}
+
+
+def secret_identity(match):
+    occurrence = hashlib.sha256(
+        ("image-security-secret-occurrence-v1\0match\0" + match).encode("utf-8")
+    ).hexdigest()
+    return {
+        "type": "secret",
+        "id": "mock-secret",
+        "target": "fixture-target",
+        "start_line": 3,
+        "end_line": 3,
+        "occurrence": occurrence,
+    }
+
+
+def misconfiguration(resource, line):
+    return {
+        "ID": "MOCK-CONFIG",
+        "AVDID": "AVD-MOCK-1",
+        "Query": "mock_query",
+        "Severity": "HIGH",
+        "IacMetadata": {
+            "Resource": resource,
+            "Provider": "kubernetes",
+            "Service": "general",
+            "StartLine": line,
+            "EndLine": line,
+        },
+    }
+
+
+def misconfiguration_identity(resource, line):
+    return {
+        "type": "misconfiguration",
+        "id": "MOCK-CONFIG",
+        "target": "fixture-target",
+        "avd_id": "AVD-MOCK-1",
+        "query": "mock_query",
+        "resource": resource,
+        "provider": "kubernetes",
+        "service": "general",
+        "start_line": line,
+        "end_line": line,
+    }
+
+
 def entry(expires="2999-12-31", finding_fingerprint=None):
     return {
         "fingerprint": finding_fingerprint or fingerprint(vulnerability_identity()),
@@ -257,6 +316,99 @@ class BaselineEvaluatorTest(unittest.TestCase):
         serialized = json.dumps(evaluation)
         self.assertNotIn("sensitive-code", serialized)
         self.assertNotIn("sensitive-token", serialized)
+
+    def test_credential_rotation_does_not_inherit_old_secret_baseline(self):
+        old_fingerprint = fingerprint(secret_identity("old-token"))
+        baseline = {"version": 1, "findings": [entry(finding_fingerprint=old_fingerprint)]}
+        old_process, old_evaluation, _ = self.evaluate(
+            baseline, secret_report(match="old-token", code="old-code")
+        )
+        self.assertEqual(old_process.returncode, 0, old_process.stderr)
+        self.assertEqual(old_evaluation["summary"]["baselined"], 1)
+
+        new_process, new_evaluation, _ = self.evaluate(
+            baseline, secret_report(match="new-token", code="new-code")
+        )
+        self.assertEqual(new_process.returncode, 1, new_process.stderr)
+        self.assertEqual(new_evaluation["summary"]["new"], 1)
+        self.assertNotEqual(
+            old_evaluation["findings"][0]["fingerprint"],
+            new_evaluation["findings"][0]["fingerprint"],
+        )
+        serialized = json.dumps(new_evaluation)
+        self.assertNotIn("new-token", serialized)
+        self.assertNotIn("new-code", serialized)
+
+    def test_secret_without_occurrence_material_cannot_be_baselined(self):
+        report = secret_report()
+        finding = report["Results"][0]["Secrets"][0]
+        _, finding_fingerprint, _, baselinable = baseline_module.finding_identity(
+            "secret", finding, "fixture-target"
+        )
+        self.assertFalse(baselinable)
+        baseline = {
+            "version": 1,
+            "findings": [entry(finding_fingerprint=finding_fingerprint)],
+        }
+        process, evaluation, _ = self.evaluate(baseline, report)
+        self.assertEqual(process.returncode, 1, process.stderr)
+        self.assertEqual(evaluation["summary"]["new"], 1)
+        self.assertFalse(evaluation["findings"][0]["baselinable"])
+        self.assertIn("identity_reason", evaluation["findings"][0])
+
+    def test_duplicate_misconfiguration_occurrences_have_distinct_identities(self):
+        first = misconfiguration("resource-a", 10)
+        second = misconfiguration("resource-b", 20)
+        baseline = {
+            "version": 1,
+            "findings": [
+                entry(finding_fingerprint=fingerprint(misconfiguration_identity("resource-a", 10)))
+            ],
+        }
+        report = {
+            "Results": [
+                {
+                    "Target": "fixture-target",
+                    "Misconfigurations": [first, second],
+                }
+            ]
+        }
+        process, evaluation, _ = self.evaluate(baseline, report)
+        self.assertEqual(process.returncode, 1, process.stderr)
+        self.assertEqual(evaluation["summary"]["baselined"], 1)
+        self.assertEqual(evaluation["summary"]["new"], 1)
+        by_resource = {item["resource"]: item for item in evaluation["findings"]}
+        self.assertEqual(by_resource["resource-a"]["status"], "baselined")
+        self.assertEqual(by_resource["resource-b"]["status"], "new")
+        self.assertNotEqual(
+            by_resource["resource-a"]["fingerprint"],
+            by_resource["resource-b"]["fingerprint"],
+        )
+
+    def test_misconfiguration_without_occurrence_metadata_cannot_be_baselined(self):
+        finding = {
+            "ID": "MOCK-CONFIG",
+            "AVDID": "AVD-MOCK-1",
+            "Query": "mock_query",
+            "Severity": "HIGH",
+        }
+        report = {
+            "Results": [
+                {"Target": "fixture-target", "Misconfigurations": [finding]}
+            ]
+        }
+        _, finding_fingerprint, _, baselinable = baseline_module.finding_identity(
+            "misconfiguration", finding, "fixture-target"
+        )
+        self.assertFalse(baselinable)
+        baseline = {
+            "version": 1,
+            "findings": [entry(finding_fingerprint=finding_fingerprint)],
+        }
+        process, evaluation, _ = self.evaluate(baseline, report)
+        self.assertEqual(process.returncode, 1, process.stderr)
+        self.assertEqual(evaluation["summary"]["new"], 1)
+        self.assertFalse(evaluation["findings"][0]["baselinable"])
 
     def test_null_finding_collections_are_empty(self):
         process, evaluation, _ = self.evaluate(

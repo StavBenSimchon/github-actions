@@ -14,8 +14,8 @@ set -uo pipefail
 KEEP="${KEEP:-3}"
 OWNER="${GITHUB_REPOSITORY%%/*}"
 TOKEN_USE="${CLEANUP_TOKEN:-${TOKEN}}"
-API="${API:-https://api.github.com}"
-REGISTRY_API="${REGISTRY_API:-https://ghcr.io}"
+API="${CLEANUP_IMAGES_API_URL:-https://api.github.com}"
+REGISTRY_API="${CLEANUP_IMAGES_REGISTRY_URL:-https://ghcr.io}"
 AUTH=(-H "Authorization: Bearer ${TOKEN_USE}" -H "Accept: application/vnd.github+json")
 RUNNER_TEMP="${RUNNER_TEMP:-/tmp}"
 REPORT_DIR="${RUNNER_TEMP}/cleanup-images"
@@ -32,7 +32,7 @@ parse_list() {
 PROTECTED_TAGS_JSON=$(parse_list "${PROTECTED_TAGS}")
 PROTECTED_DIGESTS_JSON=$(parse_list "${PROTECTED_DIGESTS}")
 HAS_PROTECTIONS=false
-if [[ -n "${PROTECTED_TAGS// }" || -n "${PROTECTED_DIGESTS// }" ]]; then
+if [[ "$(jq 'length' <<< "${PROTECTED_TAGS_JSON}")" -gt 0 || "$(jq 'length' <<< "${PROTECTED_DIGESTS_JSON}")" -gt 0 ]]; then
   HAS_PROTECTIONS=true
 fi
 
@@ -101,6 +101,21 @@ append_package() {
 set_result() {
   RESULTS=$(jq --arg id "$1" --arg result "$2" \
     '. + {($id): $result}' <<< "${RESULTS}")
+}
+
+delete_version() {
+  local id="$1" code message
+  code=$(curl -sS -o "${RESP_FILE}" -w "%{http_code}" -X DELETE "${AUTH[@]}" \
+    "${API}/${BASE}/packages/container/${ENC}/versions/${id}")
+  if [ "${code}" = "204" ] || [ "${code}" = "200" ]; then
+    echo "    deleted version ${id}"
+    set_result "${id}" "deleted"
+  else
+    message=$(jq -r '.message // ""' "${RESP_FILE}" 2>/dev/null)
+    echo "    WARN: cannot delete version ${id} (HTTP ${code}: ${message})"
+    add_error "${PKG}" "cannot delete version ${id} (HTTP ${code}: ${message})"
+    set_result "${id}" "error"
+  fi
 }
 
 append_selection() {
@@ -240,12 +255,14 @@ for raw in "${PKGS[@]}"; do
     VERSIONS_OK=false
   fi
   PAGE=2
-  while [ "${VERSIONS_OK}" = true ] && [ "$(echo "$VERSIONS" | jq 'length')" -ge 100 ]; do
+  PAGE_COUNT=$(echo "$VERSIONS" | jq 'length' 2>/dev/null || echo 0)
+  while [ "${VERSIONS_OK}" = true ] && [ "${PAGE_COUNT}" -ge 100 ]; do
     RESP=$(curl -sS "${AUTH[@]}" "${API}/${BASE}/packages/container/${ENC}/versions?per_page=100&page=${PAGE}")
     if ! echo "$RESP" | jq -e 'type == "array"' >/dev/null 2>&1; then
       VERSIONS_OK=false
       break
     fi
+    PAGE_COUNT=$(echo "$RESP" | jq 'length')
     VERSIONS=$(jq -n --argjson a "$VERSIONS" --argjson b "$RESP" '$a + $b')
     PAGE=$((PAGE + 1))
   done
@@ -285,7 +302,8 @@ for raw in "${PKGS[@]}"; do
   done < <(echo "$VERSIONS" | jq -r '.[] | [(.name // ""), (.metadata.container.digest // "")] | @tsv')
 
   # Select deletion candidates. Explicit protections are additive to KEEP and
-  # propagate from a protected child to its parent index (and back as a unit).
+  # propagate through every ancestor index. Children are deleted only after
+  # their parents, and unknown child manifests are never deletion candidates.
   SELECTION=$(jq -n \
     --argjson versions "$VERSIONS" \
     --argjson meta "$META" \
@@ -293,6 +311,23 @@ for raw in "${PKGS[@]}"; do
     --argjson protected_tags "$PROTECTED_TAGS_JSON" \
     --argjson protected_digests "$PROTECTED_DIGESTS_JSON" '
     def contains($array; $value): ($array | index($value)) != null;
+    def ancestors($d; $parents):
+      ($parents[$d] // [])[] as $p | $p, ancestors($p; $parents);
+    def deletion_closure($deleted; $children; $parents; $protected; $unknown):
+      ($deleted + [
+        $children[] as $c
+        | select(contains($deleted; $c) | not)
+        | select(contains($protected; $c) | not)
+        | select(contains($unknown; $c) | not)
+        | select(($parents[$c] // []) as $ps |
+            ($ps | length) > 0 and
+            ($ps | all(. as $p | contains($deleted; $p))))
+        | $c
+      ]) as $combined
+      | ($combined | unique) as $expanded
+      | if $expanded == ($deleted | unique) then $expanded
+        else deletion_closure($expanded; $children; $parents; $protected; $unknown)
+        end;
     ($versions | map(. + {
       digest: ($meta[(.name // "")].digest // .metadata.container.digest // .name),
       kind: ($meta[(.name // "")].kind // "unknown"),
@@ -311,7 +346,7 @@ for raw in "${PKGS[@]}"; do
           .[$c] = ((.[$c] // []) + [$v.digest])
         ))) as $parents
     | ([ $vs[] | select(.explicit_tag or .explicit_digest) | .digest ] | unique) as $explicit
-    | ($explicit + [$explicit[] as $d | ($parents[$d] // [])[]] | unique) as $protected_family
+    | ([$explicit[] as $d | $d, ancestors($d; $parents)] | unique) as $protected_family
     | ($tops
        | map(. + {
            release: (.tags | any(test("^v"))),
@@ -322,12 +357,27 @@ for raw in "${PKGS[@]}"; do
       ) as $sorted
     | ([ $sorted[] | select(.release == false and .safe and (.protected_family | not)) ]) as $candidates
     | ($candidates[$keep:] | map(.digest)) as $del_digests
-    | ([ $children[]
-         | . as $c
-         | select(contains($protected_family; $c) | not)
-         | select(($parents[$c] // []) as $ps | ($ps | length) > 0 and ($ps | all(. as $p | contains($del_digests; $p))))
-        ]) as $del_children
-    | ([ $vs[] | select(.digest as $d | contains($del_digests; $d) or contains($del_children; $d)) | .id ]) as $del_ids
+    | ([ $vs[] | select(.kind == "unknown") | .digest ] | unique) as $unknown_digests
+    | (deletion_closure(
+        $del_digests; $children; $parents; $protected_family; $unknown_digests
+      )) as $deleted_family
+    | ([$deleted_family[] | select(contains($del_digests; .) | not)]) as $del_children
+    | (reduce $vs[] as $v ({};
+        .[$v.digest] = ((.[$v.digest] // []) + [$v.id])
+      )) as $ids_by_digest
+    | ([ $del_digests[] as $d | $vs[] | select(.digest == $d) | .id ]) as $delete_top_ids
+    | ([ $del_children[] as $c
+         | $vs[]
+         | select(.digest == $c)
+         | {
+             id: .id,
+             parent_ids: ([
+               ($parents[$c] // [])[] as $p
+               | ($ids_by_digest[$p] // [])[]
+             ] | unique)
+           }
+        ]) as $delete_children
+    | ($delete_top_ids + [$delete_children[].id]) as $del_ids
     | ([ $tops[].digest ]) as $top_digests
     | ([ $vs[]
          | . as $v
@@ -356,6 +406,8 @@ for raw in "${PKGS[@]}"; do
       ]) as $plans
     | {
         delete_ids: $del_ids,
+        delete_top_ids: $delete_top_ids,
+        delete_children: $delete_children,
         kept_releases: ([ $sorted[] | select(.release == true) ] | length),
         total: ($vs | length),
         plans: $plans
@@ -377,6 +429,10 @@ for raw in "${PKGS[@]}"; do
 
   if [ -z "${DEL_IDS}" ]; then
     echo "  nothing to delete."
+    if [ "${KEEP}" = "0" ] && [ "${HAS_PROTECTIONS}" = true ]; then
+      PACKAGE_ACTION="skipped-protected"
+      add_warning "${PKG}" "keep=0 package deletion skipped because explicit protections are configured"
+    fi
     append_selection
     continue
   fi
@@ -404,17 +460,49 @@ for raw in "${PKGS[@]}"; do
   fi
 
   echo "  deleting ${COUNT} version(s)..."
-  for ID in ${DEL_IDS}; do
-    CODE=$(curl -sS -o "${RESP_FILE}" -w "%{http_code}" -X DELETE "${AUTH[@]}" \
-      "${API}/${BASE}/packages/container/${ENC}/versions/${ID}")
-    if [ "${CODE}" = "204" ] || [ "${CODE}" = "200" ]; then
-      echo "    deleted version ${ID}"
-      set_result "${ID}" "deleted"
-    else
-      MESSAGE=$(jq -r '.message // ""' "${RESP_FILE}" 2>/dev/null)
-      echo "    WARN: cannot delete version ${ID} (HTTP ${CODE}: ${MESSAGE})"
-      add_error "${PKG}" "cannot delete version ${ID} (HTTP ${CODE}: ${MESSAGE})"
-      set_result "${ID}" "error"
+  DEL_TOP_IDS=$(echo "${SELECTION}" | jq -r '.delete_top_ids[]?')
+  for ID in ${DEL_TOP_IDS}; do
+    delete_version "${ID}"
+  done
+
+  # Delete descendants in dependency rounds. A child is deleted only when all
+  # parents report success; a failed parent causes the child to be retained.
+  PENDING_CHILDREN=$(echo "${SELECTION}" | jq -c '.delete_children')
+  while [ "$(jq 'length' <<< "${PENDING_CHILDREN}")" -gt 0 ]; do
+    PARTITION=$(jq -n \
+      --argjson pending "${PENDING_CHILDREN}" \
+      --argjson results "${RESULTS}" '
+      def status($id): $results[($id | tostring)] // "pending";
+      {
+        ready: [$pending[] | . as $c |
+          select($c.parent_ids | all(. as $p | status($p) == "deleted"))],
+        blocked: [$pending[] | . as $c |
+          select($c.parent_ids | any(. as $p |
+            (status($p) == "error" or status($p) == "skipped-parent-error")))],
+        waiting: [$pending[] | . as $c |
+          select($c.parent_ids | all(. as $p |
+            (status($p) != "deleted" and status($p) != "error" and
+             status($p) != "skipped-parent-error")))]
+      }')
+    READY_IDS=$(jq -r '.ready[].id' <<< "${PARTITION}")
+    BLOCKED_IDS=$(jq -r '.blocked[].id' <<< "${PARTITION}")
+    for ID in ${READY_IDS}; do
+      delete_version "${ID}"
+    done
+    for ID in ${BLOCKED_IDS}; do
+      set_result "${ID}" "skipped-parent-error"
+      add_warning "${PKG}" "version ${ID} kept because a parent index was not deleted"
+    done
+    PENDING_CHILDREN=$(jq -c '.waiting' <<< "${PARTITION}")
+
+    # Valid OCI graphs are acyclic, so this is only a final fail-safe for an
+    # unexpected graph or incomplete result data. Never loop or delete blindly.
+    if [[ -z "${READY_IDS}" && -z "${BLOCKED_IDS}" && "$(jq 'length' <<< "${PENDING_CHILDREN}")" -gt 0 ]]; then
+      while IFS= read -r ID; do
+        set_result "${ID}" "skipped-parent-error"
+        add_error "${PKG}" "parent deletion did not complete for version ${ID}; child kept"
+      done < <(jq -r '.[].id' <<< "${PENDING_CHILDREN}")
+      PENDING_CHILDREN="[]"
     fi
   done
 

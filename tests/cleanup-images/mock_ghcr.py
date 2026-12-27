@@ -2,7 +2,7 @@
 
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 
 def digest(character):
@@ -58,6 +58,19 @@ class MockState:
         self.requests = []
         self.delete_failures = set()
         self.unknown_digests = set()
+        self.page_failures = {}
+        self.registry_token = "registry-test-token"
+        self.versions = list(VERSIONS)
+        self.manifests = dict(MANIFESTS)
+        self.tag_digests = dict(TAG_DIGESTS)
+
+
+def set_versions(state, versions, manifests):
+    state.versions = versions
+    state.manifests = manifests
+    state.tag_digests = {
+        item["name"]: item["metadata"]["container"]["digest"] for item in versions
+    }
 
 
 class MockHandler(BaseHTTPRequestHandler):
@@ -79,31 +92,48 @@ class MockHandler(BaseHTTPRequestHandler):
         if self.command != "HEAD":
             self.wfile.write(payload)
 
+    def manifest_digest(self, reference):
+        return self.state.tag_digests.get(reference, reference)
+
     def do_HEAD(self):
         self.state.requests.append((self.command, self.path))
         path = urlsplit(self.path).path
         if path.startswith("/v2/") and "/manifests/" in path:
-            reference = path.rsplit("/", 1)[-1]
-            manifest_digest = TAG_DIGESTS.get(reference, reference)
-            if manifest_digest in MANIFESTS and manifest_digest not in self.state.unknown_digests:
+            manifest_digest = self.manifest_digest(path.rsplit("/", 1)[-1])
+            if (
+                manifest_digest in self.state.manifests
+                and manifest_digest not in self.state.unknown_digests
+            ):
                 self.send_json(200, {}, {"Docker-Content-Digest": manifest_digest})
                 return
         self.send_json(404, {"message": "not found"})
 
     def do_GET(self):
         self.state.requests.append((self.command, self.path))
-        path = urlsplit(self.path).path
+        parsed = urlsplit(self.path)
+        path = parsed.path
         if path == "/token":
-            self.send_json(200, {"token": "registry-test-token"})
+            self.send_json(200, {"token": self.state.registry_token})
             return
         if "/packages/container/" in path and path.endswith("/versions"):
-            self.send_json(200, VERSIONS)
+            query = parse_qs(parsed.query)
+            page = int(query.get("page", ["1"])[0])
+            per_page = int(query.get("per_page", ["100"])[0])
+            if page in self.state.page_failures:
+                self.send_json(
+                    self.state.page_failures[page], {"message": "fixture page failure"}
+                )
+                return
+            start = (page - 1) * per_page
+            self.send_json(200, self.state.versions[start : start + per_page])
             return
         if path.startswith("/v2/") and "/manifests/" in path:
-            reference = path.rsplit("/", 1)[-1]
-            manifest_digest = TAG_DIGESTS.get(reference, reference)
-            if manifest_digest in MANIFESTS and manifest_digest not in self.state.unknown_digests:
-                self.send_json(200, MANIFESTS[manifest_digest])
+            manifest_digest = self.manifest_digest(path.rsplit("/", 1)[-1])
+            if (
+                manifest_digest in self.state.manifests
+                and manifest_digest not in self.state.unknown_digests
+            ):
+                self.send_json(200, self.state.manifests[manifest_digest])
                 return
         self.send_json(404, {"message": "not found"})
 
