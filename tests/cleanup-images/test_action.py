@@ -140,6 +140,22 @@ class CleanupImagesTest(unittest.TestCase):
         set_versions(self.server.state, versions, manifests)
         return outer, inner, leaf
 
+    def use_family(self):
+        parent = digest("e")
+        children = [digest("1"), digest("2")]
+        versions = [
+            version(1, "parent", parent, ["live"], "2026-03-01T00:00:00Z"),
+            version(2, children[0], children[0], [], "2026-02-01T00:00:00Z"),
+            version(3, children[1], children[1], [], "2026-01-01T00:00:00Z"),
+        ]
+        manifests = {
+            parent: {"manifests": [{"digest": child} for child in children]},
+            children[0]: {"config": {}, "layers": []},
+            children[1]: {"config": {}, "layers": []},
+        }
+        set_versions(self.server.state, versions, manifests)
+        return parent, children
+
     def test_defaults_preserve_release_and_multi_arch_selection(self):
         _, report, _ = self.run_action()
         self.assertEqual(
@@ -252,14 +268,89 @@ class CleanupImagesTest(unittest.TestCase):
         self.assertEqual(self.requested_pages(), [1, 1, 2])
         self.assertEqual(self.delete_requests(), [])
 
-    def test_unknown_child_manifest_is_not_deleted(self):
+    def test_mixed_readable_unreadable_family_skips_all_deletion(self):
         unknown_child = OLD_CHILDREN[0]
         self.server.state.unknown_digests.add(unknown_child)
-        _, report, _ = self.run_action(dry_run="0")
+        _, report, _ = self.run_action(keep="0", dry_run="0")
+        self.assertEqual(self.delete_requests(), [])
+        self.assertEqual(self.package(report)["package_action"], "error")
+        self.assertTrue(
+            all(plan["action"] == "keep" for plan in self.package(report)["plans"])
+        )
         plan = self.plans(report)[unknown_child]
-        self.assertEqual(plan["action"], "keep")
         self.assertIn("unknown-manifest", plan["reasons"])
-        self.assertNotIn(plan["id"], self.version_delete_ids())
+        self.assertIn("inspection-incomplete", plan["reasons"])
+
+    def test_unknown_parent_with_keep_zero_never_deletes_children(self):
+        for protection in ("tag", "digest"):
+            with self.subTest(protection=protection):
+                self.server.state.requests = []
+                self.server.state.unknown_digests = set()
+                parent, _ = self.use_family()
+                self.server.state.unknown_digests.add(parent)
+                inputs = {"tags": "live"} if protection == "tag" else {"digests": parent}
+                _, report, _ = self.run_action(keep="0", dry_run="0", **inputs)
+                self.assertEqual(self.delete_requests(), [])
+                self.assertEqual(self.package(report)["package_action"], "error")
+                self.assertTrue(
+                    all(
+                        plan["action"] == "keep"
+                        for plan in self.package(report)["plans"]
+                    )
+                )
+
+    def test_readable_protected_parent_with_keep_zero_preserves_family(self):
+        for protection in ("tag", "digest"):
+            with self.subTest(protection=protection):
+                self.server.state.requests = []
+                parent, _ = self.use_family()
+                inputs = {"tags": "live"} if protection == "tag" else {"digests": parent}
+                _, report, _ = self.run_action(keep="0", dry_run="0", **inputs)
+                self.assertEqual(self.delete_requests(), [])
+                self.assertEqual(
+                    self.package(report)["package_action"], "skipped-protected"
+                )
+                self.assertTrue(
+                    all(
+                        plan["action"] == "keep"
+                        for plan in self.package(report)["plans"]
+                    )
+                )
+
+    def test_missing_referenced_child_skips_package_deletion(self):
+        parent, _ = self.use_family()
+        set_versions(
+            self.server.state,
+            [self.server.state.versions[0]],
+            {parent: self.server.state.manifests[parent]},
+        )
+        _, report, _ = self.run_action(keep="0", dry_run="0")
+        self.assertEqual(self.delete_requests(), [])
+        self.assertEqual(self.package(report)["package_action"], "error")
+        self.assertTrue(
+            any("missing manifest" in error["message"] for error in report["errors"])
+        )
+
+    def test_parent_child_cycle_skips_package_deletion(self):
+        first = digest("e")
+        second = digest("f")
+        set_versions(
+            self.server.state,
+            [
+                version(1, first, first, ["live"], "2026-03-01T00:00:00Z"),
+                version(2, second, second, [], "2026-02-01T00:00:00Z"),
+            ],
+            {
+                first: {"manifests": [{"digest": second}]},
+                second: {"manifests": [{"digest": first}]},
+            },
+        )
+        _, report, _ = self.run_action(keep="0", dry_run="0", digests=first)
+        self.assertEqual(self.delete_requests(), [])
+        self.assertEqual(self.package(report)["package_action"], "error")
+        self.assertTrue(
+            any("cycle" in error["message"] for error in report["errors"])
+        )
 
     def test_children_are_not_deleted_when_parent_delete_fails(self):
         self.server.state.delete_failures.add(2)

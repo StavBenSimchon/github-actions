@@ -7,7 +7,7 @@
 # - Keeps the newest $KEEP non-release top-level artifacts; versions tagged v...
 #   are never deleted by version selection. Explicit tags/digests are additive.
 # - DRY_RUN=1 lists what would be deleted without deleting anything.
-# - Fail-safe: any version whose manifest cannot be inspected is kept.
+# - Fail-safe: unknown manifests or inconsistent graphs skip all package deletion.
 # - Best-effort: errors are warned about and recorded in the plan; exit status is 0.
 set -uo pipefail
 
@@ -136,6 +136,40 @@ append_selection() {
       }]
     }')
   append_package "${package_report}"
+}
+
+skip_package_deletion() {
+  local reason="$1"
+  add_error "${PKG}" "${reason}; all deletion is skipped for this package"
+  SELECTION=$(jq -n \
+    --argjson versions "${VERSIONS}" \
+    --argjson meta "${META}" '
+    ($versions | map(. + {
+      digest: ($meta[(.name // "")].digest // .metadata.container.digest // .name),
+      kind: ($meta[(.name // "")].kind // "unknown"),
+      tags: (.metadata.container.tags // [])
+    })) as $vs
+    | {
+        delete_ids: [],
+        delete_top_ids: [],
+        delete_children: [],
+        kept_releases: ([$vs[] | select(.tags | any(test("^v")))] | length),
+        total: ($vs | length),
+        plans: [$vs[] | {
+          id: .id,
+          name: .name,
+          digest: .digest,
+          kind: .kind,
+          tags: .tags,
+          action: "keep",
+          reasons: (if .kind == "unknown"
+            then ["unknown-manifest", "inspection-incomplete"]
+            else ["inspection-incomplete"] end)
+        }]
+      }')
+  RESULTS="{}"
+  PACKAGE_ACTION="error"
+  append_selection
 }
 
 trap 'rm -f "${RESP_FILE}"' EXIT
@@ -300,6 +334,52 @@ for raw in "${PKGS[@]}"; do
     META=$(jq -n --argjson m "$META" --arg n "$n" --arg d "$digest" --arg k "$kind" --arg kids "$kids" \
       '$m + {($n): {digest: $d, kind: $k, children: ($kids | split(" ") | map(select(length > 0)))}}')
   done < <(echo "$VERSIONS" | jq -r '.[] | [(.name // ""), (.metadata.container.digest // "")] | @tsv')
+
+  # Fail closed before graph recursion or deletion whenever inspection is
+  # incomplete or the parent/child graph is inconsistent.
+  GRAPH_CHECK=$(jq -n \
+    --argjson versions "${VERSIONS}" \
+    --argjson meta "${META}" '
+    def has_cycle($d; $path; $parents):
+      if ($path | index($d)) != null then true
+      else [($parents[$d] // [])[] | has_cycle(.; $path + [$d]; $parents)]
+        | any(.[]; . == true)
+      end;
+    ($versions | map(. + {
+      digest: ($meta[(.name // "")].digest // .metadata.container.digest // .name),
+      kind: ($meta[(.name // "")].kind // "unknown"),
+      kids: ($meta[(.name // "")].children // [])
+    })) as $vs
+    | ([$vs[] | select(.kind == "unknown") ] | length) as $unknown
+    | ([$vs[] | .kids[]] | unique) as $children
+    | ($vs | map(.digest) | unique) as $digests
+    | ($children - $digests) as $missing
+    | (reduce ($vs[] | select(.kind == "index")) as $v ({};
+        reduce $v.kids[] as $c (.;
+          .[$c] = ((.[$c] // []) + [$v.digest])
+        ))) as $parents
+    | ([$vs | group_by(.digest)[] | select(length > 1)
+        | select((map(.kind) | unique | length > 1) or
+            (map(.kids) | unique | length > 1))] | length) as $conflicts
+    | ([$digests[] | has_cycle(.; []; $parents)] | any(.[]; . == true)) as $cycle
+    | {
+        unknown: $unknown,
+        missing_count: ($missing | length),
+        conflicts: $conflicts,
+        cycle: $cycle
+      }
+  ')
+  GRAPH_ERROR=$(jq -r '
+    if .unknown > 0 then "manifest inspection is incomplete (\(.unknown) unknown)"
+    elif .missing_count > 0 then "graph references \(.missing_count) missing manifest(s)"
+    elif .conflicts > 0 then "graph has \(.conflicts) conflicting digest classification(s)"
+    elif .cycle then "graph contains a parent/child cycle"
+    else "" end
+  ' <<< "${GRAPH_CHECK}")
+  if [[ -n "${GRAPH_ERROR}" ]]; then
+    skip_package_deletion "${GRAPH_ERROR}"
+    continue
+  fi
 
   # Select deletion candidates. Explicit protections are additive to KEEP and
   # propagate through every ancestor index. Children are deleted only after

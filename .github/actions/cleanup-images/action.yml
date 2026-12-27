@@ -1,5 +1,5 @@
 name: "Cleanup GHCR packages"
-description: "Prune old versions of GHCR packages (container images and OCI helm charts), keeping the newest N non-release versions. Release versions (v* tags) are never deleted by version selection."
+description: "Prune old GHCR packages with multi-arch protection. Unknown manifests or inconsistent graphs skip all deletion for the affected package."
 inputs:
   token:
     description: "GitHub token with read:packages (packages:write allows deletion)"

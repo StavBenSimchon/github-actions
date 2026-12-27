@@ -150,11 +150,14 @@ records operational errors in the deletion plan instead of failing the caller.
 Multi-arch aware: a manifest index counts as one artifact and its platform
 manifests are only deleted together with it. Protecting an index digest or tag
 retains its descendants; protecting a child digest also retains every ancestor
-index and siblings, including nested OCI indexes. Unknown child manifests are
-kept. Descendants are deleted outer-to-inner only after every parent deletion
-succeeds; otherwise they are retained as `skipped-parent-error`. Pagination
-terminates on the current page length, and a package-list failure skips that
-package without deletion. Explicit protections are **additive** to `keep`.
+index and siblings, including nested OCI indexes. Protected or retained parents
+preserve all children. Any unknown manifest or inconsistent graph (missing
+referenced children, conflicting digest classifications, or cycles) skips **all
+deletion for that package**, including legacy `keep=0`, and produces an all-keep
+`error` plan. Descendants are deleted outer-to-inner only after every parent
+deletion succeeds; otherwise they are retained as `skipped-parent-error`.
+Pagination terminates on the current page length, and a package-list failure
+skips that package without deletion. Explicit protections are **additive** to `keep`.
 When normalized protection lists are empty, selection and legacy `keep=0`
 behavior are unchanged: after version deletion, `keep=0` deletes the whole
 package. When either protection input is non-empty, whole-package deletion is
@@ -168,7 +171,8 @@ protection inputs, `packages`, `warnings`, and `errors`. Each package contains
 `skipped-protected`) and `plans`. Every plan entry records `id`, `name`,
 `digest`, `kind`, `tags`, `action` (`keep`/`delete`), `reasons` (for example
 `release-tag`, `protected-tag`, `protected-digest`, `protected-multi-arch`,
-`retention-keep`, or `unknown-manifest`), and `result` (`kept`, `would-delete`,
+`retention-keep`, `unknown-manifest`, or `inspection-incomplete`), and `result`
+(`kept`, `would-delete`,
 `deleted`, `deleted-package`, `would-delete-package`, `skipped-parent-error`,
 `pending`, or `error`).
 
