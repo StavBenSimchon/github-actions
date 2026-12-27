@@ -30,15 +30,24 @@ class ImageSecurityMetadataTest(unittest.TestCase):
         upload = self.document.split("uses: actions/upload-artifact@", 1)[1]
         self.assertIn("retention-days: ${{ inputs.retention-days }}", upload)
 
-    def test_hosted_matrix_retries_availability_and_checks_actual_retention(self):
+    def test_hosted_matrix_verifies_current_attempt_artifacts(self):
         workflow = WORKFLOW.read_text(encoding="utf-8")
         verify = VERIFY_ARTIFACTS.read_text(encoding="utf-8")
-        self.assertNotIn("actions/download-artifact@", workflow)
         self.assertIn("verify-workflow-artifacts.sh", workflow)
         self.assertIn("Verify artifact availability and retention with bounded retries", workflow)
+        self.assertIn("RUN_ATTEMPT: ${{ github.run_attempt }}", workflow)
+        self.assertIn('retention-days: "7"', workflow)
+        self.assertIn("github.run_attempt", workflow)
+        self.assertIn("clean_snapshots", verify)
+        self.assertIn("--paginate", verify)
+        self.assertIn("HTTP (401|403|410)", verify)
         self.assertIn("for attempt in 1 2 3 4 5", verify)
-        self.assertIn("604800", verify)  # Custom seven-day retention.
-        self.assertIn("2592000", verify)  # Default 30-day retention.
+        self.assertIn("604800", verify)  # Requested custom seven-day retention.
+        self.assertIn("2592000", verify)  # Requested default 30-day retention.
+        self.assertIn("$requested + 300", verify)
+        self.assertIn("86400 - 300", verify)
+        self.assertIn("/zip", verify)
+        self.assertIn("cmp ", verify)
         self.assertIn("actions: read", workflow)
 
 

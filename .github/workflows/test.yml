@@ -86,7 +86,7 @@ jobs:
         uses: ./.github/actions/image-security
         with:
           image: image-security-fixture:composite
-          artifact-name: composite-success
+          artifact-name: composite-success-${{ github.run_attempt }}
           trivy-image: image-security-mock-trivy:composite
           fail-on-findings: "false"
           retention-days: "7"
@@ -108,7 +108,7 @@ jobs:
         uses: ./.github/actions/image-security
         with:
           image: image-security-fixture:composite
-          artifact-name: composite-blocking
+          artifact-name: composite-blocking-${{ github.run_attempt }}
           trivy-image: image-security-mock-trivy:composite
           fail-on-findings: "true"
 
@@ -136,7 +136,7 @@ jobs:
         uses: ./.github/actions/image-security
         with:
           image: image-security-fixture:composite
-          artifact-name: composite-baseline-new
+          artifact-name: composite-baseline-new-${{ github.run_attempt }}
           trivy-image: image-security-mock-trivy:composite-vulnerability
           baseline-file: tests/fixtures/baseline-empty.json
 
@@ -146,7 +146,7 @@ jobs:
         uses: ./.github/actions/image-security
         with:
           image: image-security-fixture:composite
-          artifact-name: composite-baseline-unexpired
+          artifact-name: composite-baseline-unexpired-${{ github.run_attempt }}
           trivy-image: image-security-mock-trivy:composite-vulnerability
           baseline-file: tests/fixtures/baseline-unexpired.json
 
@@ -156,7 +156,7 @@ jobs:
         uses: ./.github/actions/image-security
         with:
           image: image-security-fixture:composite
-          artifact-name: composite-baseline-expired
+          artifact-name: composite-baseline-expired-${{ github.run_attempt }}
           trivy-image: image-security-mock-trivy:composite-vulnerability
           baseline-file: tests/fixtures/baseline-expired.json
 
@@ -166,7 +166,7 @@ jobs:
         uses: ./.github/actions/image-security
         with:
           image: image-security-fixture:composite
-          artifact-name: composite-baseline-malformed
+          artifact-name: composite-baseline-malformed-${{ github.run_attempt }}
           trivy-image: image-security-mock-trivy:composite-vulnerability
           baseline-file: tests/fixtures/baseline-malformed.json
 
@@ -176,7 +176,7 @@ jobs:
         uses: ./.github/actions/image-security
         with:
           image: image-security-fixture:composite
-          artifact-name: composite-baseline-infrastructure
+          artifact-name: composite-baseline-infrastructure-${{ github.run_attempt }}
           trivy-image: image-security-mock-trivy:composite-error
           baseline-file: tests/fixtures/baseline-empty.json
 
@@ -186,7 +186,7 @@ jobs:
         uses: ./.github/actions/image-security
         with:
           image: image-security-fixture:does-not-exist
-          artifact-name: composite-missing-reports
+          artifact-name: composite-missing-reports-${{ github.run_attempt }}
           trivy-image: image-security-mock-trivy:composite
 
       - name: Consume composite action with invalid artifact retention
@@ -195,7 +195,7 @@ jobs:
         uses: ./.github/actions/image-security
         with:
           image: image-security-fixture:composite
-          artifact-name: composite-invalid-retention
+          artifact-name: composite-invalid-retention-${{ github.run_attempt }}
           trivy-image: image-security-mock-trivy:composite
           retention-days: "0"
 
@@ -262,4 +262,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
           RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
         run: bash tests/image-security/verify-workflow-artifacts.sh
