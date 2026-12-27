@@ -73,20 +73,27 @@ for attempt in 1 2 3 4 5; do
 done
 test "${clean_snapshots}" -ge 2
 
-# Requests can be capped by repository/organization policy, so verify effective
-# retention is between one day and the requested value. Allow five minutes for
+# Infer one effective cap from the 30-day artifact, then check both artifacts
+# against min(requested, cap). This rejects inconsistent arbitrary shortening
+# while allowing a shared repository/organization cap. Allow five minutes for
 # upload/finalization and independent timestamp rounding. Requested 7/30-day
 # inputs are asserted separately in action metadata and the consumer workflow.
 jq -e \
   --arg success_name "composite-success${suffix}" \
   --arg blocking_name "composite-blocking${suffix}" '
-  def retention_within_request($name; $requested):
-    select(.name == $name)
-    | ((.expires_at | fromdateiso8601) - (.created_at | fromdateiso8601)) as $actual
-    | ($actual >= (86400 - 300) and $actual <= ($requested + 300));
-  (.artifacts // [])
-  | any(.[]; retention_within_request($success_name; 604800))
-    and any(.[]; retention_within_request($blocking_name; 2592000))
+  def actual_retention($name):
+    (.artifacts // []) | map(select(.name == $name)) | .[0]
+    | ((.expires_at | fromdateiso8601) - (.created_at | fromdateiso8601));
+  actual_retention($blocking_name) as $default_actual
+  | actual_retention($success_name) as $custom_actual
+  | (if $default_actual < (2592000 - 300) then $default_actual else 2592000 end) as $cap
+  | (if 604800 < $cap then 604800 else $cap end) as $custom_expected
+  | (if 2592000 < $cap then 2592000 else $cap end) as $default_expected
+  | ($cap >= (86400 - 300)
+      and $custom_actual >= ($custom_expected - 300)
+      and $custom_actual <= ($custom_expected + 300)
+      and $default_actual >= ($default_expected - 300)
+      and $default_actual <= ($default_expected + 300))
 ' "${artifacts}" >/dev/null
 
 # Download by the exact IDs from the accepted current-attempt snapshot. Retry
@@ -112,14 +119,19 @@ for name in "${expected[@]}"; do
       "https://api.github.com/repos/${REPOSITORY}/actions/artifacts/${id}/zip"); then
       status="000"
     fi
-    if [[ "${status}" == "200" ]]; then
-      downloaded=true
-      break
-    fi
-    if [[ "${status}" != "404" && "${status}" != "000" ]]; then
-      echo "Artifact download failed for ${name} with HTTP ${status}" >&2
-      exit 1
-    fi
+    case "${status}" in
+      200)
+        downloaded=true
+        break
+        ;;
+      404|000|429|500|502|503|504)
+        # Bounded retry for transient availability/rate-limit responses.
+        ;;
+      *)
+        echo "Artifact download failed for ${name} with HTTP ${status}" >&2
+        exit 1
+        ;;
+    esac
     if [[ "${attempt}" -lt 5 ]]; then
       sleep $((attempt * RETRY_BASE_DELAY))
     fi
@@ -157,5 +169,44 @@ PY
     cmp "${extracted}/${report}" "${report_dir}/${report}"
   done
 done
+
+# Re-check after downloads so a forbidden artifact that becomes visible after
+# the initial snapshots cannot be accepted. Use one final clean snapshot.
+post_clean=false
+for attempt in 1 2 3 4 5; do
+  post_clean=false
+  if gh api "repos/${REPOSITORY}/actions/runs/${RUN_ID}/artifacts?per_page=100" \
+    --paginate --slurp > "${pages}" 2> "${error_log}"; then
+    jq 'if type == "array" then {artifacts: [.[].artifacts[]?]} else . end' \
+      "${pages}" > "${artifacts}"
+    post_clean=true
+    for name in "${expected[@]}"; do
+      if ! jq -e --arg name "${name}" \
+        '(.artifacts // []) | any(.[]; .name == $name and (.expired | not))' \
+        "${artifacts}" >/dev/null; then
+        post_clean=false
+      fi
+    done
+    for name in "${forbidden[@]}"; do
+      if ! jq -e --arg name "${name}" \
+        '(.artifacts // []) | all(.[]; .name != $name)' \
+        "${artifacts}" >/dev/null; then
+        post_clean=false
+      fi
+    done
+  else
+    if grep -Eq 'HTTP (401|403|410)([ :]|$)' "${error_log}"; then
+      echo "Artifact listing failed with an authorization or expiry error" >&2
+      exit 1
+    fi
+  fi
+  if [[ "${post_clean}" == true ]]; then
+    break
+  fi
+  if [[ "${attempt}" -lt 5 ]]; then
+    sleep $((attempt * RETRY_BASE_DELAY))
+  fi
+done
+test "${post_clean}" == true
 
 rm -rf "${download_root}"

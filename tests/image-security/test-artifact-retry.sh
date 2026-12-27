@@ -52,6 +52,20 @@ case "${MOCK_GH_MODE}" in
       cat "${MOCK_GH_RESPONSE}"
     fi
     ;;
+  post-forbidden)
+    if [[ "${count}" -eq 3 ]]; then
+      cat "${MOCK_GH_FORBIDDEN_RESPONSE}"
+    else
+      cat "${MOCK_GH_RESPONSE}"
+    fi
+    ;;
+  post-persistent-forbidden)
+    if [[ "${count}" -gt 2 ]]; then
+      cat "${MOCK_GH_FORBIDDEN_RESPONSE}"
+    else
+      cat "${MOCK_GH_RESPONSE}"
+    fi
+    ;;
   persistent-forbidden) cat "${MOCK_GH_FORBIDDEN_RESPONSE}" ;;
   expired) cat "${MOCK_GH_EXPIRED_RESPONSE}" ;;
   auth-error) echo 'gh: HTTP 403: forbidden' >&2; exit 1 ;;
@@ -89,6 +103,14 @@ if [[ "${MOCK_CURL_MODE}" == "persistent" ]]; then
 fi
 if [[ "${MOCK_CURL_MODE}" == "transient" && "${count}" -lt 3 ]]; then
   printf '404'
+  exit 0
+fi
+if [[ "${MOCK_CURL_MODE}" == "transient-429" && "${count}" -lt 3 ]]; then
+  printf '429'
+  exit 0
+fi
+if [[ "${MOCK_CURL_MODE}" == "transient-503" && "${count}" -lt 3 ]]; then
+  printf '503'
   exit 0
 fi
 cp "${MOCK_ARCHIVE_DIR}/${id}.zip" "${output}"
@@ -178,7 +200,7 @@ reset_counts
 export MOCK_GH_MODE="transient"
 export MOCK_CURL_MODE="transient"
 bash "${ROOT}/tests/image-security/verify-workflow-artifacts.sh"
-[[ "$(cat "${MOCK_GH_COUNT_FILE}")" -eq 4 ]]
+[[ "$(cat "${MOCK_GH_COUNT_FILE}")" -eq 5 ]]
 for id in "${ids[@]}"; do
   [[ "$(cat "${MOCK_CURL_COUNT_DIR}/${id}")" -eq 3 ]]
 done
@@ -189,19 +211,30 @@ grep -q 'repos/owner/repo/actions/artifacts/101/zip' "${MOCK_CURL_ARGS_FILE}"
 reset_counts
 export MOCK_GH_MODE="partial"
 bash "${ROOT}/tests/image-security/verify-workflow-artifacts.sh"
-[[ "$(cat "${MOCK_GH_COUNT_FILE}")" -eq 3 ]]
+[[ "$(cat "${MOCK_GH_COUNT_FILE}")" -eq 4 ]]
 
 # Paginated API envelopes are normalized before current-attempt verification.
 reset_counts
 export MOCK_GH_MODE="paginated"
 bash "${ROOT}/tests/image-security/verify-workflow-artifacts.sh"
-[[ "$(cat "${MOCK_GH_COUNT_FILE}")" -eq 2 ]]
+[[ "$(cat "${MOCK_GH_COUNT_FILE}")" -eq 3 ]]
 
 # A forbidden artifact arriving after the first clean snapshot resets acceptance.
 reset_counts
 export MOCK_GH_MODE="late-forbidden"
 bash "${ROOT}/tests/image-security/verify-workflow-artifacts.sh"
+[[ "$(cat "${MOCK_GH_COUNT_FILE}")" -eq 5 ]]
+
+# Forbidden artifacts arriving after downloads are also detected and retried.
+reset_counts
+export MOCK_GH_MODE="post-forbidden"
+bash "${ROOT}/tests/image-security/verify-workflow-artifacts.sh"
 [[ "$(cat "${MOCK_GH_COUNT_FILE}")" -eq 4 ]]
+
+reset_counts
+export MOCK_GH_MODE="post-persistent-forbidden"
+expect_failure
+[[ "$(cat "${MOCK_GH_COUNT_FILE}")" -eq 7 ]]
 
 # Persistent listing, forbidden, and expired responses fail after five attempts.
 for mode in persistent persistent-forbidden expired; do
@@ -226,13 +259,44 @@ export MOCK_GH_MODE="success"
 expect_failure
 [[ "$(cat "${MOCK_GH_COUNT_FILE}")" -eq 2 ]]
 
+# Different shortening under one alleged cap is inconsistent and must fail.
 reset_counts
 jq '(.artifacts[] | select(.name == "composite-success-1") | .expires_at) = "2026-12-30T00:00:00Z"
   | (.artifacts[] | select(.name == "composite-blocking-1") | .expires_at) = "2027-01-16T00:00:00Z"' \
-  "${RUNNER_TEMP}/artifacts.json" > "${RUNNER_TEMP}/capped-retention.json"
-export MOCK_GH_RESPONSE="${RUNNER_TEMP}/capped-retention.json"
-bash "${ROOT}/tests/image-security/verify-workflow-artifacts.sh"
+  "${RUNNER_TEMP}/artifacts.json" > "${RUNNER_TEMP}/inconsistent-cap.json"
+export MOCK_GH_RESPONSE="${RUNNER_TEMP}/inconsistent-cap.json"
+expect_failure
 [[ "$(cat "${MOCK_GH_COUNT_FILE}")" -eq 2 ]]
+
+# Arbitrarily shortening only the custom artifact is also rejected.
+reset_counts
+jq '(.artifacts[] | select(.name == "composite-success-1") | .expires_at) = "2026-12-30T00:00:00Z"' \
+  "${RUNNER_TEMP}/artifacts.json" > "${RUNNER_TEMP}/wrong-shorter.json"
+export MOCK_GH_RESPONSE="${RUNNER_TEMP}/wrong-shorter.json"
+expect_failure
+[[ "$(cat "${MOCK_GH_COUNT_FILE}")" -eq 2 ]]
+
+# A single consistent cap shared by both artifacts is accepted.
+reset_counts
+jq '(.artifacts[] | select(.name == "composite-success-1") | .expires_at) = "2026-12-30T00:00:00Z"
+  | (.artifacts[] | select(.name == "composite-blocking-1") | .expires_at) = "2026-12-30T00:00:00Z"' \
+  "${RUNNER_TEMP}/artifacts.json" > "${RUNNER_TEMP}/consistent-cap.json"
+export MOCK_GH_RESPONSE="${RUNNER_TEMP}/consistent-cap.json"
+bash "${ROOT}/tests/image-security/verify-workflow-artifacts.sh"
+[[ "$(cat "${MOCK_GH_COUNT_FILE}")" -eq 3 ]]
+
+# Rate-limit and transient server responses are retried per exact artifact ID.
+for mode in transient-429 transient-503; do
+  reset_counts
+  export MOCK_GH_RESPONSE="${RUNNER_TEMP}/artifacts.json"
+  export MOCK_GH_MODE="success"
+  export MOCK_CURL_MODE="${mode}"
+  bash "${ROOT}/tests/image-security/verify-workflow-artifacts.sh"
+  [[ "$(cat "${MOCK_GH_COUNT_FILE}")" -eq 3 ]]
+  for id in "${ids[@]}"; do
+    [[ "$(cat "${MOCK_CURL_COUNT_DIR}/${id}")" -eq 3 ]]
+  done
+done
 
 # Download unavailability is bounded per exact artifact ID.
 reset_counts

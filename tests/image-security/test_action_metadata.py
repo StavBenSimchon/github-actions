@@ -44,7 +44,10 @@ class ImageSecurityMetadataTest(unittest.TestCase):
         self.assertIn("for attempt in 1 2 3 4 5", verify)
         self.assertIn("604800", verify)  # Requested custom seven-day retention.
         self.assertIn("2592000", verify)  # Requested default 30-day retention.
-        self.assertIn("$requested + 300", verify)
+        self.assertIn("$custom_expected", verify)
+        self.assertIn("$default_expected", verify)
+        self.assertIn("post_clean", verify)
+        self.assertIn("404|000|429|500|502|503|504", verify)
         self.assertIn("86400 - 300", verify)
         self.assertIn("/zip", verify)
         self.assertIn("cmp ", verify)
