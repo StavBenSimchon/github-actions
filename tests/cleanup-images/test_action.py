@@ -1,0 +1,197 @@
+"""Behavioral tests for cleanup-images using a mock GitHub/GHCR API."""
+
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import threading
+import unittest
+
+from mock_ghcr import (
+    LIVE_CHILDREN,
+    OLD,
+    OLD_CHILDREN,
+    PREVIOUS,
+    PREVIOUS_CHILDREN,
+    make_server,
+)
+
+
+ROOT = Path(__file__).resolve().parents[2]
+SCRIPT = ROOT / ".github" / "actions" / "cleanup-images" / "action.sh"
+
+
+class CleanupImagesTest(unittest.TestCase):
+    def setUp(self):
+        self.server = make_server()
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.thread.join, 5)
+        self.addCleanup(self.server.shutdown)
+        self.temporary_directory = tempfile.TemporaryDirectory()
+        self.directory = Path(self.temporary_directory.name)
+        self.addCleanup(self.temporary_directory.cleanup)
+
+    def run_action(self, keep="1", dry_run="1", tags="", digests=""):
+        github_output = self.directory / "github-output"
+        github_output.write_text("", encoding="utf-8")
+        endpoint = f"http://127.0.0.1:{self.server.server_port}"
+        environment = os.environ.copy()
+        environment.update(
+            {
+                "GITHUB_REPOSITORY": "owner/repo",
+                "GITHUB_ACTOR": "ci",
+                "GITHUB_OUTPUT": str(github_output),
+                "RUNNER_TEMP": str(self.directory),
+                "TOKEN": "test-token",
+                "CLEANUP_TOKEN": "",
+                "PACKAGES": "myapp/backend",
+                "KEEP": keep,
+                "DRY_RUN": dry_run,
+                "PROTECTED_TAGS": tags,
+                "PROTECTED_DIGESTS": digests,
+                "API": endpoint,
+                "REGISTRY_API": endpoint,
+            }
+        )
+        process = subprocess.run(
+            ["bash", str(SCRIPT)],
+            capture_output=True,
+            text=True,
+            env=environment,
+            check=False,
+        )
+        self.assertEqual(process.returncode, 0, process.stderr + process.stdout)
+        output = {}
+        for line in github_output.read_text(encoding="utf-8").splitlines():
+            key, value = line.split("=", 1)
+            output[key] = value
+        self.assertIn("deletion-plan", output, process.stderr + process.stdout)
+        self.assertIn("deletion-plan-file", output)
+        report_path = Path(output["deletion-plan-file"])
+        self.assertTrue(report_path.is_file())
+        report = json.loads(report_path.read_text(encoding="utf-8"))
+        self.assertEqual(json.loads(output["deletion-plan"]), report)
+        return process, report, output
+
+    def package(self, report):
+        self.assertEqual(len(report["packages"]), 1, report)
+        return report["packages"][0]
+
+    def plans(self, report):
+        return {item["name"]: item for item in self.package(report)["plans"]}
+
+    def deleted_names(self, report):
+        return {
+            name
+            for name, plan in self.plans(report).items()
+            if plan["action"] == "delete"
+        }
+
+    def delete_requests(self):
+        return [
+            path
+            for method, path in self.server.state.requests
+            if method == "DELETE"
+        ]
+
+    def test_defaults_preserve_release_and_multi_arch_selection(self):
+        _, report, _ = self.run_action()
+        self.assertEqual(
+            self.deleted_names(report),
+            {"previous", "old", *PREVIOUS_CHILDREN, *OLD_CHILDREN},
+        )
+        plans = self.plans(report)
+        self.assertEqual(plans["live"]["action"], "keep")
+        self.assertIn("retention-keep", plans["live"]["reasons"])
+        self.assertEqual(plans["v1.0.0"]["action"], "keep")
+        self.assertIn("release-tag", plans["v1.0.0"]["reasons"])
+        for child in LIVE_CHILDREN:
+            self.assertEqual(plans[child]["action"], "keep")
+        for plan in self.package(report)["plans"]:
+            if plan["action"] == "delete":
+                self.assertEqual(plan["result"], "would-delete")
+        self.assertEqual(self.delete_requests(), [])
+
+    def test_protected_tag_is_additive_and_plan_is_available_to_callers(self):
+        _, report, output = self.run_action(tags="previous")
+        self.assertEqual(self.deleted_names(report), {"old", *OLD_CHILDREN})
+        plans = self.plans(report)
+        self.assertIn("protected-tag", plans["previous"]["reasons"])
+        self.assertEqual(plans["previous"]["result"], "kept")
+        self.assertEqual(plans["live"]["action"], "keep")
+        self.assertTrue(Path(output["deletion-plan-file"]).is_file())
+        self.assertEqual(report["protected_tags"], ["previous"])
+        self.assertEqual(self.delete_requests(), [])
+
+    def test_protected_digest_skips_index_and_children_during_real_cleanup(self):
+        _, report, _ = self.run_action(dry_run="0", digests=PREVIOUS)
+        self.assertEqual(self.deleted_names(report), {"old", *OLD_CHILDREN})
+        plans = self.plans(report)
+        self.assertIn("protected-digest", plans["previous"]["reasons"])
+        for child in PREVIOUS_CHILDREN:
+            self.assertEqual(plans[child]["action"], "keep")
+        deleted_ids = {
+            int(path.rsplit("/", 1)[-1]) for path in self.delete_requests()
+        }
+        self.assertEqual(deleted_ids, {3, 30, 31})
+        for identifier in (3, 30, 31):
+            plan = next(
+                item for item in self.package(report)["plans"] if item["id"] == identifier
+            )
+            self.assertEqual(plan["result"], "deleted")
+
+    def test_protecting_one_child_protects_the_whole_multi_arch_index(self):
+        _, report, _ = self.run_action(digests=OLD_CHILDREN[0])
+        self.assertEqual(
+            self.deleted_names(report), {"previous", *PREVIOUS_CHILDREN}
+        )
+        plans = self.plans(report)
+        self.assertIn("protected-multi-arch", plans["old"]["reasons"])
+        self.assertIn("protected-digest", plans[OLD_CHILDREN[0]]["reasons"])
+        self.assertEqual(plans[OLD_CHILDREN[1]]["action"], "keep")
+        self.assertIn("multi-arch-child", plans[OLD_CHILDREN[1]]["reasons"])
+
+    def test_keep_zero_with_protections_never_deletes_whole_package(self):
+        _, report, _ = self.run_action(
+            keep="0", dry_run="0", tags="live", digests=PREVIOUS
+        )
+        self.assertEqual(self.deleted_names(report), {"old", *OLD_CHILDREN})
+        plans = self.plans(report)
+        self.assertIn("protected-tag", plans["live"]["reasons"])
+        self.assertIn("protected-digest", plans["previous"]["reasons"])
+        self.assertEqual(plans["v1.0.0"]["action"], "keep")
+        self.assertEqual(self.package(report)["package_action"], "skipped-protected")
+        self.assertTrue(report["warnings"])
+        self.assertTrue(self.delete_requests())
+        self.assertTrue(all("/versions/" in path for path in self.delete_requests()))
+
+    def test_keep_zero_without_protections_preserves_legacy_package_delete(self):
+        _, report, _ = self.run_action(keep="0", dry_run="0")
+        self.assertEqual(self.package(report)["package_action"], "deleted")
+        self.assertTrue(
+            any("/versions/" not in path for path in self.delete_requests())
+        )
+        self.assertEqual(self.plans(report)["v1.0.0"]["result"], "deleted-package")
+
+    def test_invalid_protected_digest_skips_all_deletion_but_remains_best_effort(self):
+        process, report, _ = self.run_action(dry_run="0", digests="not-a-digest")
+        self.assertEqual(process.returncode, 0)
+        self.assertEqual(report["status"], "error")
+        self.assertTrue(report["errors"])
+        self.assertEqual(self.server.state.requests, [])
+
+    def test_delete_errors_are_reported_without_failing_caller(self):
+        self.server.state.delete_failures.add(3)
+        process, report, _ = self.run_action(dry_run="0")
+        self.assertEqual(process.returncode, 0)
+        self.assertEqual(report["status"], "error")
+        self.assertTrue(report["errors"])
+        old = self.plans(report)["old"]
+        self.assertEqual(old["result"], "error")
+
+
+if __name__ == "__main__":
+    unittest.main()

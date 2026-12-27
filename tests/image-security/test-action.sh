@@ -13,6 +13,9 @@ docker build --tag "${IMAGE}" --file "${ROOT}/tests/fixtures/Dockerfile" "${ROOT
 docker build --tag image-security-mock-trivy:test "${ROOT}/tests/mock-trivy"
 docker build --tag image-security-mock-trivy:error --build-arg MOCK_SCAN_STATUS=42 "${ROOT}/tests/mock-trivy"
 docker build --tag image-security-mock-trivy:secret --build-arg MOCK_REPORT_KIND=secret "${ROOT}/tests/mock-trivy"
+docker build --tag image-security-mock-trivy:vulnerability --build-arg MOCK_REPORT_KIND=vulnerability "${ROOT}/tests/mock-trivy"
+docker build --tag image-security-mock-trivy:malformed --build-arg MOCK_REPORT_KIND=malformed "${ROOT}/tests/mock-trivy"
+docker build --tag image-security-mock-trivy:baseline-error --build-arg MOCK_REPORT_KIND=vulnerability --build-arg MOCK_SCAN_STATUS=42 "${ROOT}/tests/mock-trivy"
 
 run_action() {
   set +e
@@ -28,6 +31,31 @@ assert_status() {
   fi
 }
 
+assert_baseline() {
+  python3 - "$1" "$2" "$3" "$4" "$5" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as handle:
+    report = json.load(handle)
+assert report["status"] == sys.argv[2], report
+assert report["summary"]["new"] == int(sys.argv[3]), report
+assert report["summary"]["expired"] == int(sys.argv[4]), report
+assert report["summary"]["baselined"] == int(sys.argv[5]), report
+PY
+}
+
+assert_baseline_status() {
+  python3 - "$1" "$2" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as handle:
+    report = json.load(handle)
+assert report["status"] == sys.argv[2], report
+PY
+}
+
 export TRIVY_IMAGE="image-security-mock-trivy:test"
 export ARTIFACT_NAME="report"
 export FAIL_ON_FINDINGS="false"
@@ -35,6 +63,7 @@ run_action
 assert_status 0
 test -s "${RUNNER_TEMP}/image-security/report/trivy.json"
 test -s "${RUNNER_TEMP}/image-security/report/sbom.spdx.json"
+assert_baseline_status "${RUNNER_TEMP}/image-security/report/baseline-report.json" disabled
 test ! -e "${RUNNER_TEMP}/image-security/report/image.tar"
 grep -q 'MOCK-1' "${RUNNER_TEMP}/image-security/report/trivy.json"
 grep -q 'SPDX-2.3' "${RUNNER_TEMP}/image-security/report/sbom.spdx.json"
@@ -71,5 +100,48 @@ export ARTIFACT_NAME="link"
 run_action
 assert_status 2
 test ! -e "${RUNNER_TEMP}/outside/image.tar"
+
+export TRIVY_IMAGE="image-security-mock-trivy:vulnerability"
+export FAIL_ON_FINDINGS="false"
+
+export ARTIFACT_NAME="baseline-new"
+export BASELINE_FILE="${ROOT}/tests/fixtures/baseline-empty.json"
+run_action
+assert_status 1
+assert_baseline "${RUNNER_TEMP}/image-security/baseline-new/baseline-report.json" fail 1 0 0
+grep -q 'MOCK-1' "${RUNNER_TEMP}/image-security/baseline-new/baseline-report.json"
+
+export ARTIFACT_NAME="baseline-unexpired"
+export BASELINE_FILE="${ROOT}/tests/fixtures/baseline-unexpired.json"
+run_action
+assert_status 0
+assert_baseline "${RUNNER_TEMP}/image-security/baseline-unexpired/baseline-report.json" pass 0 0 1
+grep -q 'Reviewed fixture exception' "${RUNNER_TEMP}/image-security/baseline-unexpired/baseline-report.json"
+grep -q 'security-review' "${RUNNER_TEMP}/image-security/baseline-unexpired/baseline-report.json"
+
+export ARTIFACT_NAME="baseline-expired"
+export BASELINE_FILE="${ROOT}/tests/fixtures/baseline-expired.json"
+run_action
+assert_status 1
+assert_baseline "${RUNNER_TEMP}/image-security/baseline-expired/baseline-report.json" fail 0 1 0
+
+export ARTIFACT_NAME="baseline-malformed"
+export BASELINE_FILE="${ROOT}/tests/fixtures/baseline-malformed.json"
+run_action
+assert_status 2
+assert_baseline_status "${RUNNER_TEMP}/image-security/baseline-malformed/baseline-report.json" error
+
+export ARTIFACT_NAME="baseline-malformed-report"
+export BASELINE_FILE="${ROOT}/tests/fixtures/baseline-empty.json"
+export TRIVY_IMAGE="image-security-mock-trivy:malformed"
+run_action
+assert_status 2
+assert_baseline_status "${RUNNER_TEMP}/image-security/baseline-malformed-report/baseline-report.json" error
+
+export ARTIFACT_NAME="baseline-infrastructure-error"
+export TRIVY_IMAGE="image-security-mock-trivy:baseline-error"
+run_action
+assert_status 42
+assert_baseline_status "${RUNNER_TEMP}/image-security/baseline-infrastructure-error/baseline-report.json" error
 
 echo "image-security action tests passed"

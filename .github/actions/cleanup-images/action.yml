@@ -1,5 +1,5 @@
 name: "Cleanup GHCR packages"
-description: "Prune old versions of GHCR packages (container images and OCI helm charts), keeping the newest N non-release versions. Release versions (v* tags) are never deleted."
+description: "Prune old versions of GHCR packages (container images and OCI helm charts), keeping the newest N non-release versions. Release versions (v* tags) are never deleted by version selection."
 inputs:
   token:
     description: "GitHub token with read:packages (packages:write allows deletion)"
@@ -12,17 +12,33 @@ inputs:
     description: "Comma separated package names under ghcr.io/<owner>/ (e.g. 'myapp/backend,myapp/frontend,myapp/charts/myapp')"
     required: true
   keep:
-    description: "How many newest non-release top-level versions to keep per package"
+    description: "How many newest unprotected non-release top-level versions to keep per package"
     required: false
     default: "3"
   dry-run:
     description: "List what would be deleted without deleting anything"
     required: false
     default: "0"
+  protected-tags:
+    description: "Optional comma-separated exact tag names to protect in addition to v* tags and keep"
+    required: false
+    default: ""
+  protected-digests:
+    description: "Optional comma-separated sha256 manifest digests to protect; multi-arch indexes and children are kept as a unit"
+    required: false
+    default: ""
+outputs:
+  deletion-plan:
+    description: "Compact JSON deletion plan up to 512 KiB (empty for larger plans; use deletion-plan-file)"
+    value: ${{ steps.cleanup.outputs.deletion-plan }}
+  deletion-plan-file:
+    description: "Path to the formatted JSON deletion-plan report"
+    value: ${{ steps.cleanup.outputs.deletion-plan-file }}
 runs:
   using: "composite"
   steps:
     - name: Prune old versions
+      id: cleanup
       shell: bash
       env:
         TOKEN: ${{ inputs.token }}
@@ -30,4 +46,6 @@ runs:
         PACKAGES: ${{ inputs.packages }}
         KEEP: ${{ inputs.keep }}
         DRY_RUN: ${{ inputs.dry-run }}
+        PROTECTED_TAGS: ${{ inputs.protected-tags }}
+        PROTECTED_DIGESTS: ${{ inputs.protected-digests }}
       run: bash "${{ github.action_path }}/action.sh"

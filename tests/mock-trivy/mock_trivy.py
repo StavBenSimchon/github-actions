@@ -29,13 +29,30 @@ def main() -> int:
         raise RuntimeError(f"unsupported format: {output_format}")
 
     kind = os.environ.get("MOCK_REPORT_KIND", "mixed")
-    result = {}
+    if kind == "malformed":
+        output.write_text("{not-json", encoding="utf-8")
+        return 0
+
+    result = {"Target": "fixture-target"}
     if kind in ("mixed", "vulnerability"):
         result["Vulnerabilities"] = [
-            {"VulnerabilityID": "MOCK-1", "Severity": "HIGH"}
+            {
+                "VulnerabilityID": "MOCK-1",
+                "Severity": "HIGH",
+                "PkgName": "fixture-package",
+                "InstalledVersion": "1.0.0",
+            }
         ]
     if kind in ("mixed", "secret"):
-        result["Secrets"] = [{"RuleID": "mock-secret", "Category": "test"}]
+        result["Secrets"] = [
+            {
+                "RuleID": "mock-secret",
+                "Category": "test",
+                "Severity": "CRITICAL",
+                "StartLine": 1,
+                "EndLine": 1,
+            }
+        ]
 
     output.write_text(json.dumps({"Results": [result]}), encoding="utf-8")
 

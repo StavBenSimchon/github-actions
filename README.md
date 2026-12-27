@@ -16,28 +16,74 @@ See the canonical [Home Platform Architecture](https://github.com/StavBenSimchon
 
 ### `image-security`
 
-Exports a local image, scans it with Trivy without mounting the Docker socket, generates an SPDX SBOM, and uploads both JSON reports. The image archive is deleted automatically. It requires a **Linux runner with Linux Docker**; other runner operating systems are rejected explicitly.
+Exports a local image, scans it with Trivy without mounting the Docker socket, generates an SPDX SBOM, and uploads JSON reports. The image archive is deleted automatically. It requires a **Linux runner with Linux Docker**; other runner operating systems are rejected explicitly. Baseline evaluation also requires `python3` on the runner (available on GitHub-hosted Ubuntu runners).
 
 | input | default | what |
 |---|---|---|
 | `image` | — | local image reference to scan |
 | `artifact-name` | — | artifact and report directory name |
 | `severity` | `HIGH,CRITICAL` | vulnerability severities to report |
-| `fail-on-findings` | `false` | return a failing status for matching vulnerabilities or exposed secrets |
+| `fail-on-findings` | `false` | return a failing status for matching vulnerabilities or exposed secrets when no baseline is supplied |
+| `baseline-file` | `""` | optional reviewed baseline JSON; enables new/expired HIGH/CRITICAL enforcement |
 | `scanners` | `vuln,secret` | Trivy scanners to enable |
-| `ignore-unfixed` | `false` | exclude findings without a fixed version |
-| `upload-artifact` | `true` | upload `trivy.json` and `sbom.spdx.json` |
+| `ignore-unfixed` | `false` | exclude vulnerabilities without a fixed version |
+| `upload-artifact` | `true` | upload `trivy.json`, `sbom.spdx.json`, and `baseline-report.json` |
 | `trivy-image` | digest-pinned Trivy | override for controlled testing |
 
+| output | what |
+|---|---|
+| `report-dir` | directory containing the three reports |
+| `baseline-report` | path to the sanitized baseline evaluation report |
+| `baseline-status` | `pass`, `fail`, `disabled`, or `error` |
+| `new-findings` | number of new HIGH/CRITICAL findings; empty if evaluation did not run |
+| `expired-findings` | number of expired HIGH/CRITICAL findings; empty if evaluation did not run |
+| `baselined-findings` | number of unexpired reviewed findings; empty if evaluation did not run |
+
+Without `baseline-file`, `fail-on-findings` behaves exactly as before and the baseline report has status `disabled`. Supplying a baseline takes precedence over `fail-on-findings`: Trivy's finding exit is disabled and the action fails only for **new** or **expired** HIGH/CRITICAL vulnerabilities, secrets, or misconfigurations. Lower-severity findings remain in `trivy.json` but do not block baseline mode. Unexpired baselined findings are reported with their review metadata and do not block. Malformed baseline/report JSON and infrastructure failures still fail; an infrastructure exit status is preserved rather than misreported as a finding.
+
 ```yaml
+# Existing behavior: no baseline supplied.
 - uses: StavBenSimchon/github-actions/.github/actions/image-security@<commit-sha> # v0.1.0
   with:
     image: my-app:ci
     artifact-name: my-app-security
-    fail-on-findings: "false" # Enable after triaging the baseline.
+    fail-on-findings: "false"
+
+# Opt-in reviewed baseline enforcement.
+- uses: StavBenSimchon/github-actions/.github/actions/image-security@<commit-sha> # <version-tag>
+  with:
+    image: my-app:ci
+    artifact-name: my-app-security-reviewed
+    baseline-file: .github/security-baseline.json
 ```
 
-The action outputs `report-dir`. Reports are uploaded even when blocking mode rejects the image. Infrastructure failures still fail the action. Artifact names must be non-hidden and cannot traverse outside the report directory; missing reports fail the upload step.
+#### Baseline schema
+
+The versioned schema is [`baseline.schema.json`](.github/actions/image-security/baseline.schema.json). `expires` is an inclusive UTC date (`YYYY-MM-DD`); a finding becomes expired after that date. `fingerprint` is the matching identity, while optional `id` is only a human-readable review label. Duplicate fingerprints, unknown fields, missing review metadata, and invalid dates are rejected.
+
+```json
+{
+  "version": 1,
+  "findings": [
+    {
+      "fingerprint": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "id": "review-123",
+      "reason": "Reviewed and accepted until remediation",
+      "owner": "security-team",
+      "issue": "https://example.invalid/issues/123",
+      "expires": "2027-12-31"
+    }
+  ]
+}
+```
+
+Fingerprints are SHA-256 hashes (prefixed with `sha256:`) of compact, key-sorted UTF-8 JSON identities:
+
+- vulnerability: `type`, `id` (`VulnerabilityID`), `target` (`Target`), `package` (`PkgName`), and `version` (`InstalledVersion`);
+- secret: `type`, `id` (`RuleID`), `target`, `start_line` (`StartLine`), and `end_line` (`EndLine`);
+- misconfiguration: `type`, `id` (`ID`), `target`, `avd_id` (`AVDID`), and `query` (`Query`).
+
+The simplest way to onboard is to run once with an empty baseline, then copy each reviewed fingerprint from `baseline-report.json` into the consumer-owned baseline. The evaluation report never copies secret `Code` or `Match` values. Reports are uploaded in reporting, blocking, and baseline-error modes when the scan produced them. Artifact names must be non-hidden and cannot traverse outside the report directory; missing reports fail the upload step.
 
 ### `build-push-docker`
 
@@ -78,20 +124,53 @@ first when a `Chart.lock` is present so publishing uses the same locked dependen
 
 Prunes old versions of GHCR packages (container images **and** OCI helm charts —
 both are "container" packages to the REST API). Keeps the newest `keep`
-**non-release** versions of each package; versions tagged `v...` are never
-deleted. Best-effort: cleanup never fails the caller.
+**unprotected non-release** versions of each package; versions tagged `v...`
+are never deleted by version selection. Best-effort: cleanup exits zero and
+records operational errors in the deletion plan instead of failing the caller.
 
 | input | default | what |
 |---|---|---|
 | `token` | — | `${{ github.token }}` (needs `packages: write`) |
 | `cleanup-token` | `""` | optional PAT (`read:packages` + `delete:packages`) for pruning |
 | `packages` | — | comma separated package names under `ghcr.io/<owner>/` |
-| `keep` | `3` | how many newest non-release top-level versions to keep (`0` = delete the whole package) |
+| `keep` | `3` | how many newest unprotected non-release top-level versions to keep |
 | `dry-run` | `0` | `1` = only list what would be deleted |
+| `protected-tags` | `""` | optional comma-separated exact tag names to keep in addition to `v...` and `keep` |
+| `protected-digests` | `""` | optional comma-separated `sha256:<64-lowercase-hex>` manifest digests to keep |
+
+| output | what |
+|---|---|
+| `deletion-plan` | compact JSON plan, protection reasons, warnings/errors, and results; empty for plans over 512 KiB |
+| `deletion-plan-file` | path to the authoritative formatted JSON report in `runner.temp` (used for large plans) |
 
 Multi-arch aware: a manifest index counts as one artifact and its platform
-manifests are only deleted together with it, so pruning can never break a
-retained tag.
+manifests are only deleted together with it. Protecting an index digest or tag
+retains its children; protecting a child digest also retains its parent index
+and siblings. Unknown manifests are kept, and a package-list failure skips that
+package without deletion. Explicit protections are **additive** to `keep`.
+When both new inputs are absent, selection and legacy `keep=0` behavior are
+unchanged: after version deletion, `keep=0` deletes the whole package. When
+either protection input is supplied, whole-package deletion is skipped with a
+warning so it cannot bypass explicit protections or release/unknown-version
+keeps; only unprotected version deletion is attempted best-effort.
+
+The report has `schema_version`, `status`, `keep`, `dry_run`, the normalized
+protection inputs, `packages`, `warnings`, and `errors`. Each package contains
+`package_action` (`none`, `would-delete`, `deleted`, `error`, or
+`skipped-protected`) and `plans`. Every plan entry records `id`, `name`,
+`digest`, `kind`, `tags`, `action` (`keep`/`delete`), `reasons` (for example
+`release-tag`, `protected-tag`, `protected-digest`, `protected-multi-arch`,
+`retention-keep`, or `unknown-manifest`), and `result` (`kept`, `would-delete`,
+`deleted`, `deleted-package`, `would-delete-package`, `pending`, or `error`).
+
+Invalid `keep` or protected digest input skips all deletion and returns an
+`error` plan with exit zero. Package probe/list, registry, manifest, delete, and
+report-writing problems are warned about; reportable errors appear in `errors`.
+A report-writing failure can prevent the outputs from being available, but does
+not change the best-effort exit status. Plans over 512 KiB have an empty inline
+`deletion-plan` output and a console warning; callers should then use
+`deletion-plan-file`. Tokens and authorization headers are never included in
+the plan.
 
 ## Usage example
 
@@ -142,12 +221,33 @@ jobs:
   cleanup:
     runs-on: ubuntu-latest
     steps:
-      - uses: StavBenSimchon/github-actions/.github/actions/cleanup-images@<commit-sha>
+      - id: cleanup
+        uses: StavBenSimchon/github-actions/.github/actions/cleanup-images@<commit-sha>
         with:
           token: ${{ github.token }}
           cleanup-token: ${{ secrets.GHCR_CLEANUP_TOKEN }}   # optional
           packages: my-app,my-app/backend,my-app/charts/my-app
           keep: "3"
+
+      - name: Verify the caller-visible plan
+        run: test -s "${{ steps.cleanup.outputs.deletion-plan-file }}"
+```
+
+To protect live and known-good rollback artifacts explicitly, add the optional
+inputs (the digest value must be the manifest/index digest, not a tag):
+
+```yaml
+- id: cleanup_protected
+  uses: StavBenSimchon/github-actions/.github/actions/cleanup-images@<commit-sha> # <version-tag>
+  with:
+    token: ${{ github.token }}
+    packages: my-app/backend
+    keep: "3"
+    dry-run: "1"
+    protected-tags: live,previous
+    protected-digests: ${{ vars.KNOWN_GOOD_IMAGE_DIGEST }}
+# Later steps can read steps.cleanup_protected.outputs.deletion-plan as JSON,
+# or read the file at steps.cleanup_protected.outputs.deletion-plan-file.
 ```
 
 ### `sync-upstream`

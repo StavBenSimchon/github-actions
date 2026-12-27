@@ -12,9 +12,13 @@ inputs:
     required: false
     default: "HIGH,CRITICAL"
   fail-on-findings:
-    description: "Fail when Trivy reports matching vulnerabilities or exposed secrets"
+    description: "Fail when Trivy reports matching vulnerabilities or exposed secrets (unchanged when baseline-file is empty)"
     required: false
     default: "false"
+  baseline-file:
+    description: "Optional reviewed baseline JSON; when set, fail only on NEW or EXPIRED HIGH/CRITICAL findings"
+    required: false
+    default: ""
   scanners:
     description: "Comma-separated Trivy scanners to enable"
     required: false
@@ -24,7 +28,7 @@ inputs:
     required: false
     default: "false"
   upload-artifact:
-    description: "Upload the JSON vulnerability report and SPDX SBOM"
+    description: "Upload the JSON vulnerability report, SPDX SBOM, and baseline evaluation report"
     required: false
     default: "true"
   trivy-image:
@@ -33,8 +37,23 @@ inputs:
     default: "aquasec/trivy@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36"
 outputs:
   report-dir:
-    description: "Directory containing trivy.json and sbom.spdx.json"
+    description: "Directory containing trivy.json, sbom.spdx.json, and baseline-report.json"
     value: ${{ steps.security.outputs.report-dir }}
+  baseline-report:
+    description: "Path to the sanitized baseline evaluation report"
+    value: ${{ steps.security.outputs.baseline-report }}
+  baseline-status:
+    description: "Baseline result: pass, fail, disabled, or error"
+    value: ${{ steps.security.outputs.baseline-status }}
+  new-findings:
+    description: "Number of NEW HIGH/CRITICAL findings (empty when evaluation did not run)"
+    value: ${{ steps.security.outputs.new-findings }}
+  expired-findings:
+    description: "Number of EXPIRED HIGH/CRITICAL findings (empty when evaluation did not run)"
+    value: ${{ steps.security.outputs.expired-findings }}
+  baselined-findings:
+    description: "Number of unexpired baselined HIGH/CRITICAL findings (empty when evaluation did not run)"
+    value: ${{ steps.security.outputs.baselined-findings }}
 runs:
   using: "composite"
   steps:
@@ -45,6 +64,7 @@ runs:
         ARTIFACT_NAME: ${{ inputs.artifact-name }}
         SEVERITY: ${{ inputs.severity }}
         FAIL_ON_FINDINGS: ${{ inputs.fail-on-findings }}
+        BASELINE_FILE: ${{ inputs.baseline-file }}
         SCANNERS: ${{ inputs.scanners }}
         IGNORE_UNFIXED: ${{ inputs.ignore-unfixed }}
         TRIVY_IMAGE: ${{ inputs.trivy-image }}
@@ -58,4 +78,5 @@ runs:
         path: |
           ${{ steps.security.outputs.report-dir }}/trivy.json
           ${{ steps.security.outputs.report-dir }}/sbom.spdx.json
+          ${{ steps.security.outputs.report-dir }}/baseline-report.json
         if-no-files-found: error
