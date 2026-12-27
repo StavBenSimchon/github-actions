@@ -3,10 +3,37 @@
 My own reusable GitHub Actions. Use them in any repo:
 
 ```yaml
-uses: StavBenSimchon/github-actions/.github/actions/build-push-docker@main
+uses: StavBenSimchon/github-actions/.github/actions/build-push-docker@<commit-sha>
 ```
 
 ## Actions
+
+Pin every consumed action to a full commit SHA and keep the version tag in a comment. Semantic version tags are provided for releases, but mutable branch references such as `main` should not be used by privileged workflows.
+
+### `image-security`
+
+Exports a local image, scans it with Trivy without mounting the Docker socket, generates an SPDX SBOM, and uploads both JSON reports. The image archive is deleted automatically. It requires a **Linux runner with Linux Docker**; other runner operating systems are rejected explicitly.
+
+| input | default | what |
+|---|---|---|
+| `image` | — | local image reference to scan |
+| `artifact-name` | — | artifact and report directory name |
+| `severity` | `HIGH,CRITICAL` | vulnerability severities to report |
+| `fail-on-findings` | `false` | return a failing status for matching vulnerabilities or exposed secrets |
+| `scanners` | `vuln,secret` | Trivy scanners to enable |
+| `ignore-unfixed` | `false` | exclude findings without a fixed version |
+| `upload-artifact` | `true` | upload `trivy.json` and `sbom.spdx.json` |
+| `trivy-image` | digest-pinned Trivy | override for controlled testing |
+
+```yaml
+- uses: StavBenSimchon/github-actions/.github/actions/image-security@<commit-sha> # v0.1.0
+  with:
+    image: my-app:ci
+    artifact-name: my-app-security
+    fail-on-findings: "false" # Enable after triaging the baseline.
+```
+
+The action outputs `report-dir`. Reports are uploaded even when blocking mode rejects the image. Infrastructure failures still fail the action. Artifact names must be non-hidden and cannot traverse outside the report directory; missing reports fail the upload step.
 
 ### `build-push-docker`
 
@@ -40,8 +67,8 @@ Old chart versions are **not** pruned here — run [`cleanup-images`](#cleanup-i
 | `chart-dir` | `helm` | directory with `Chart.yaml` |
 | `registry` | `ghcr.io` | registry |
 
-Note: the action runs plain `helm package`, so run `helm dependency update <chart-dir>`
-first if the chart has dependencies.
+Note: the action runs plain `helm package`. Run `helm dependency build <chart-dir>`
+first when a `Chart.lock` is present so publishing uses the same locked dependencies as CI.
 
 ### `cleanup-images`
 
@@ -80,7 +107,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: StavBenSimchon/github-actions/.github/actions/build-push-docker@main
+      - uses: StavBenSimchon/github-actions/.github/actions/build-push-docker@<commit-sha>
         with:
           token: ${{ github.token }}
 
@@ -88,8 +115,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: helm dependency update helm   # only if the chart has dependencies
-      - uses: StavBenSimchon/github-actions/.github/actions/publish-helm@main
+      - run: helm dependency build helm   # when Chart.lock is present
+      - uses: StavBenSimchon/github-actions/.github/actions/publish-helm@<commit-sha>
         with:
           token: ${{ github.token }}
 ```
@@ -111,7 +138,7 @@ jobs:
   cleanup:
     runs-on: ubuntu-latest
     steps:
-      - uses: StavBenSimchon/github-actions/.github/actions/cleanup-images@main
+      - uses: StavBenSimchon/github-actions/.github/actions/cleanup-images@<commit-sha>
         with:
           token: ${{ github.token }}
           cleanup-token: ${{ secrets.GHCR_CLEANUP_TOKEN }}   # optional
@@ -155,7 +182,7 @@ jobs:
         with:
           ref: main
           fetch-depth: 0
-      - uses: StavBenSimchon/github-actions/.github/actions/sync-upstream@main
+      - uses: StavBenSimchon/github-actions/.github/actions/sync-upstream@<commit-sha>
         with:
           token: ${{ github.token }}
           upstream-repo: themrsami/scribd-downloader
