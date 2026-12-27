@@ -113,11 +113,13 @@ grep -q 'MOCK-1' "${RUNNER_TEMP}/image-security/baseline-new/baseline-report.jso
 
 export ARTIFACT_NAME="baseline-unexpired"
 export BASELINE_FILE="${ROOT}/tests/fixtures/baseline-unexpired.json"
+export RETENTION_DAYS="7"
 run_action
 assert_status 0
 assert_baseline "${RUNNER_TEMP}/image-security/baseline-unexpired/baseline-report.json" pass 0 0 1
 grep -q 'Reviewed fixture exception' "${RUNNER_TEMP}/image-security/baseline-unexpired/baseline-report.json"
 grep -q 'security-review' "${RUNNER_TEMP}/image-security/baseline-unexpired/baseline-report.json"
+export RETENTION_DAYS="30"
 
 export ARTIFACT_NAME="baseline-expired"
 export BASELINE_FILE="${ROOT}/tests/fixtures/baseline-expired.json"
@@ -143,5 +145,20 @@ export TRIVY_IMAGE="image-security-mock-trivy:baseline-error"
 run_action
 assert_status 42
 assert_baseline_status "${RUNNER_TEMP}/image-security/baseline-infrastructure-error/baseline-report.json" error
+
+export BASELINE_FILE=""
+export TRIVY_IMAGE="image-security-mock-trivy:vulnerability"
+for RETENTION_DAYS in 0 3651 abc -1 1.5 99999; do
+  export RETENTION_DAYS
+  export ARTIFACT_NAME="retention-invalid"
+  run_action
+  assert_status 2
+done
+for RETENTION_DAYS in 1 3650 00030; do
+  export RETENTION_DAYS
+  export ARTIFACT_NAME="retention-valid-${RETENTION_DAYS}"
+  run_action
+  assert_status 0
+done
 
 echo "image-security action tests passed"

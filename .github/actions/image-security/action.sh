@@ -17,8 +17,22 @@ FAIL_ON_FINDINGS="${FAIL_ON_FINDINGS:-false}"
 BASELINE_FILE="${BASELINE_FILE:-}"
 IGNORE_UNFIXED="${IGNORE_UNFIXED:-false}"
 TRIVY_IMAGE="${TRIVY_IMAGE:-aquasec/trivy@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36}"
+RETENTION_DAYS="${RETENTION_DAYS:-30}"
 RUNNER_TEMP="${RUNNER_TEMP:-/tmp}"
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+
+if [[ ! "${RETENTION_DAYS}" =~ ^[0-9]+$ ]]; then
+  echo "RETENTION_DAYS must be an integer from 1 to 3650" >&2
+  exit 2
+fi
+NORMALIZED_RETENTION_DAYS="${RETENTION_DAYS}"
+while [[ "${#NORMALIZED_RETENTION_DAYS}" -gt 1 && "${NORMALIZED_RETENTION_DAYS}" == 0* ]]; do
+  NORMALIZED_RETENTION_DAYS="${NORMALIZED_RETENTION_DAYS#0}"
+done
+if [[ "${#NORMALIZED_RETENTION_DAYS}" -gt 4 ]] || (( 10#${NORMALIZED_RETENTION_DAYS} < 1 || 10#${NORMALIZED_RETENTION_DAYS} > 3650 )); then
+  echo "RETENTION_DAYS must be an integer from 1 to 3650" >&2
+  exit 2
+fi
 
 if [[ ! "${ARTIFACT_NAME}" =~ ^[A-Za-z0-9._-]+$ || "${ARTIFACT_NAME}" == .* ]]; then
   echo "ARTIFACT_NAME must be a non-hidden name containing only letters, numbers, dots, underscores, and hyphens" >&2

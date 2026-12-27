@@ -44,6 +44,9 @@ jobs:
       - name: Test baseline evaluator units and fixtures
         run: python tests/image-security/test_baseline.py -v
 
+      - name: Test action metadata contracts
+        run: python tests/image-security/test_action_metadata.py -v
+
       - name: Test report, baseline, blocking, error, and path handling
         run: bash tests/image-security/test-action.sh
 
@@ -77,6 +80,7 @@ jobs:
           artifact-name: composite-success
           trivy-image: image-security-mock-trivy:composite
           fail-on-findings: "false"
+          retention-days: "7"
 
       - name: Download successful reports
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -185,6 +189,16 @@ jobs:
           artifact-name: composite-missing-reports
           trivy-image: image-security-mock-trivy:composite
 
+      - name: Consume composite action with invalid artifact retention
+        id: invalid-retention
+        continue-on-error: true
+        uses: ./.github/actions/image-security
+        with:
+          image: image-security-fixture:composite
+          artifact-name: composite-invalid-retention
+          trivy-image: image-security-mock-trivy:composite
+          retention-days: "0"
+
       - name: Download baseline composite reports
         if: always()
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -236,10 +250,11 @@ jobs:
           name: composite-missing-reports
           path: ${{ runner.temp }}/composite-missing-reports
 
-      - name: Verify incomplete security reports were not uploaded
+      - name: Verify incomplete uploads and retention validation
         if: always()
         run: |
           test "${{ steps.missing-reports.outcome }}" = "failure"
+          test "${{ steps.invalid-retention.outcome }}" = "failure"
           test ! -e "${RUNNER_TEMP}/composite-missing-reports/trivy.json"
           test ! -e "${RUNNER_TEMP}/composite-missing-reports/sbom.spdx.json"
           test ! -e "${RUNNER_TEMP}/composite-missing-reports/baseline-report.json"

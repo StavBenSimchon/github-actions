@@ -28,6 +28,7 @@ Exports a local image, scans it with Trivy without mounting the Docker socket, g
 | `scanners` | `vuln,secret` | Trivy scanners to enable |
 | `ignore-unfixed` | `false` | exclude vulnerabilities without a fixed version |
 | `upload-artifact` | `true` | upload `trivy.json`, `sbom.spdx.json`, and `baseline-report.json` |
+| `retention-days` | `30` | uploaded artifact retention in days; integer from `1` to `3650` |
 | `trivy-image` | digest-pinned Trivy | override for controlled testing |
 
 | output | what |
@@ -38,6 +39,8 @@ Exports a local image, scans it with Trivy without mounting the Docker socket, g
 | `new-findings` | number of new HIGH/CRITICAL findings; empty if evaluation did not run |
 | `expired-findings` | number of expired HIGH/CRITICAL findings; empty if evaluation did not run |
 | `baselined-findings` | number of unexpired reviewed findings; empty if evaluation did not run |
+
+`retention-days` is validated as an integer from `1` through `3650` and forwarded to `actions/upload-artifact`; invalid values fail before scanning. It does not change local report or baseline retention behavior.
 
 Without `baseline-file`, `fail-on-findings` behaves exactly as before and the baseline report has status `disabled`. Supplying a baseline takes precedence over `fail-on-findings`: Trivy's finding exit is disabled and the action fails only for **new** or **expired** HIGH/CRITICAL vulnerabilities, secrets, or misconfigurations. Lower-severity findings remain in `trivy.json` but do not block baseline mode. Unexpired baselined findings are reported with their review metadata and do not block. Malformed baseline/report JSON and infrastructure failures still fail; an infrastructure exit status is preserved rather than misreported as a finding.
 
@@ -55,6 +58,7 @@ Without `baseline-file`, `fail-on-findings` behaves exactly as before and the ba
     image: my-app:ci
     artifact-name: my-app-security-reviewed
     baseline-file: .github/security-baseline.json
+    retention-days: "14" # Optional; defaults to 30. Valid range: 1-3650.
 ```
 
 #### Baseline schema
