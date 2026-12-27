@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "findings": [
+    {
+      "fingerprint": "sha256:bb7955f9db0176793add67a080787cae4fd4daf4096714b740272d55517adce2",
+      "id": "fixture-review",
+      "reason": "Expired fixture exception",
+      "owner": "security-review",
+      "issue": "https://example.invalid/issues/1",
+      "expires": "2000-01-01"
+    }
+  ]
+}
