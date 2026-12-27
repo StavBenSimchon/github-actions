@@ -10,6 +10,10 @@ uses: StavBenSimchon/github-actions/.github/actions/build-push-docker@<commit-sh
 
 Pin every consumed action to a full commit SHA and keep the version tag in a comment. Semantic version tags are provided for releases, but mutable branch references such as `main` should not be used by privileged workflows.
 
+## Platform context
+
+See the canonical [Home Platform Architecture](https://github.com/StavBenSimchon/home-platform-docs/blob/main/ARCHITECTURE.md), [Delivery Flow](https://github.com/StavBenSimchon/home-platform-docs/blob/main/docs/delivery-flow.md), and [Security Boundaries](https://github.com/StavBenSimchon/home-platform-docs/blob/main/docs/security-boundaries.md). Contributor and AI-agent guidance is in [AGENTS.md](AGENTS.md).
+
 ### `image-security`
 
 Exports a local image, scans it with Trivy without mounting the Docker socket, generates an SPDX SBOM, and uploads both JSON reports. The image archive is deleted automatically. It requires a **Linux runner with Linux Docker**; other runner operating systems are rejected explicitly.
