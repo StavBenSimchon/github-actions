@@ -11,6 +11,7 @@ trap 'rm -rf "${RUNNER_TEMP}"' EXIT
 : > "${GITHUB_OUTPUT}"
 docker build --tag "${IMAGE}" --file "${ROOT}/tests/fixtures/Dockerfile" "${ROOT}/tests/fixtures"
 docker build --tag image-security-mock-trivy:test "${ROOT}/tests/mock-trivy"
+docker build --tag image-security-mock-trivy:no-sbom --build-arg MOCK_ALLOW_SBOM=false --build-arg MOCK_REPORT_KIND=vulnerability "${ROOT}/tests/mock-trivy"
 docker build --tag image-security-mock-trivy:error --build-arg MOCK_SCAN_STATUS=42 "${ROOT}/tests/mock-trivy"
 docker build --tag image-security-mock-trivy:secret --build-arg MOCK_REPORT_KIND=secret "${ROOT}/tests/mock-trivy"
 docker build --tag image-security-mock-trivy:vulnerability --build-arg MOCK_REPORT_KIND=vulnerability "${ROOT}/tests/mock-trivy"
@@ -59,6 +60,7 @@ PY
 export TRIVY_IMAGE="image-security-mock-trivy:test"
 export ARTIFACT_NAME="report"
 export FAIL_ON_FINDINGS="false"
+unset GENERATE_SBOM
 run_action
 assert_status 0
 test -s "${RUNNER_TEMP}/image-security/report/trivy.json"
@@ -70,6 +72,7 @@ grep -q 'SPDX-2.3' "${RUNNER_TEMP}/image-security/report/sbom.spdx.json"
 
 export ARTIFACT_NAME="blocking"
 export FAIL_ON_FINDINGS="true"
+export GENERATE_SBOM="true"
 run_action
 assert_status 1
 test -s "${RUNNER_TEMP}/image-security/blocking/trivy.json"
@@ -87,6 +90,32 @@ export FAIL_ON_FINDINGS="false"
 run_action
 assert_status 42
 
+# Opting out skips SBOM generation while preserving scanning and baselines.
+export ARTIFACT_NAME="no-sbom"
+export TRIVY_IMAGE="image-security-mock-trivy:no-sbom"
+export GENERATE_SBOM="false"
+export BASELINE_FILE="${ROOT}/tests/fixtures/baseline-empty.json"
+mkdir -p "${RUNNER_TEMP}/image-security/no-sbom"
+printf 'stale' > "${RUNNER_TEMP}/image-security/no-sbom/sbom.spdx.json"
+run_action
+assert_status 1
+test -s "${RUNNER_TEMP}/image-security/no-sbom/trivy.json"
+test ! -e "${RUNNER_TEMP}/image-security/no-sbom/sbom.spdx.json"
+assert_baseline "${RUNNER_TEMP}/image-security/no-sbom/baseline-report.json" fail 1 0 0
+grep -q 'MOCK-1' "${RUNNER_TEMP}/image-security/no-sbom/trivy.json"
+
+# Invalid values fail before image export or scanning, including explicit empty.
+export IMAGE="image-security-fixture:does-not-exist"
+export BASELINE_FILE=""
+for GENERATE_SBOM in True FALSE 1 yes ""; do
+  export GENERATE_SBOM
+  export ARTIFACT_NAME="sbom-invalid"
+  run_action
+  assert_status 2
+  test ! -e "${RUNNER_TEMP}/image-security/sbom-invalid/trivy.json"
+done
+export IMAGE="image-security-fixture:test"
+export GENERATE_SBOM="true"
 export TRIVY_IMAGE="image-security-mock-trivy:test"
 for ARTIFACT_NAME in . .. .reports bad/name; do
   export ARTIFACT_NAME

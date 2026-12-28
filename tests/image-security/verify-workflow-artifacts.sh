@@ -14,6 +14,7 @@ RETRY_BASE_DELAY="${ARTIFACT_RETRY_BASE_DELAY:-2}"
 suffix="-${RUN_ATTEMPT}"
 expected=(
   "composite-success${suffix}"
+  "composite-no-sbom${suffix}"
   "composite-blocking${suffix}"
   "composite-baseline-new${suffix}"
   "composite-baseline-unexpired${suffix}"
@@ -24,6 +25,7 @@ expected=(
 forbidden=(
   "composite-missing-reports${suffix}"
   "composite-invalid-retention${suffix}"
+  "composite-invalid-sbom${suffix}"
 )
 artifacts="${RUNNER_TEMP}/workflow-artifacts-${RUN_ATTEMPT}.json"
 pages="${RUNNER_TEMP}/workflow-artifact-pages-${RUN_ATTEMPT}.json"
@@ -148,26 +150,34 @@ for name in "${expected[@]}"; do
   fi
 
   mkdir -p "${extracted}"
-  python3 - "${archive}" "${extracted}" <<'PY'
+  expected_reports=(trivy.json baseline-report.json)
+  if [[ "${name}" != "composite-no-sbom${suffix}" ]]; then
+    expected_reports+=(sbom.spdx.json)
+  fi
+  python3 - "${archive}" "${extracted}" "${expected_reports[@]}" <<'PY'
 from pathlib import Path
 import sys
 import zipfile
 
-archive, destination = sys.argv[1:]
-expected = {"trivy.json", "sbom.spdx.json", "baseline-report.json"}
+archive, destination, *reports = sys.argv[1:]
+expected = set(reports)
 with zipfile.ZipFile(archive) as bundle:
     if set(bundle.namelist()) != expected:
-        raise SystemExit("artifact must contain exactly the three reports at its root")
+        raise SystemExit(f"artifact reports do not match expected set: {sorted(expected)}")
     for name in expected:
         bundle.extract(name, Path(destination))
 PY
 
   report_dir="${RUNNER_TEMP}/image-security/${name}"
-  for report in trivy.json sbom.spdx.json baseline-report.json; do
+  for report in "${expected_reports[@]}"; do
     test -s "${extracted}/${report}"
     jq -e . "${extracted}/${report}" >/dev/null
     cmp "${extracted}/${report}" "${report_dir}/${report}"
   done
+  if [[ "${name}" == "composite-no-sbom${suffix}" ]]; then
+    test ! -e "${extracted}/sbom.spdx.json"
+    test ! -e "${report_dir}/sbom.spdx.json"
+  fi
 done
 
 # Re-check after downloads so a forbidden artifact that becomes visible after

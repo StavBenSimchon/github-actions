@@ -121,6 +121,7 @@ export PATH="${RUNNER_TEMP}/bin:${PATH}"
 
 names=(
   composite-success-1
+  composite-no-sbom-1
   composite-blocking-1
   composite-baseline-new-1
   composite-baseline-unexpired-1
@@ -128,25 +129,29 @@ names=(
   composite-baseline-malformed-1
   composite-baseline-infrastructure-1
 )
-ids=(101 102 103 104 105 106 107)
+ids=(101 102 103 104 105 106 107 108)
 printf '{"artifacts":[]}\n' > "${MOCK_GH_RESPONSE}"
 for index in "${!names[@]}"; do
   name="${names[$index]}"
   id="${ids[$index]}"
   report_dir="${RUNNER_TEMP}/image-security/${name}"
   mkdir -p "${report_dir}"
-  for report in trivy.json sbom.spdx.json baseline-report.json; do
+  reports=(trivy.json baseline-report.json)
+  if [[ "${name}" != "composite-no-sbom-1" ]]; then
+    reports+=(sbom.spdx.json)
+  fi
+  for report in "${reports[@]}"; do
     jq -n --arg name "${name}" --arg report "${report}" \
       '{name: $name, report: $report}' > "${report_dir}/${report}"
   done
-  python3 - "${report_dir}" "${MOCK_ARCHIVE_DIR}/${id}.zip" <<'PY'
+  python3 - "${report_dir}" "${MOCK_ARCHIVE_DIR}/${id}.zip" "${reports[@]}" <<'PY'
 from pathlib import Path
 import sys
 import zipfile
 
 report_dir = Path(sys.argv[1])
 with zipfile.ZipFile(sys.argv[2], "w") as bundle:
-    for name in ("trivy.json", "sbom.spdx.json", "baseline-report.json"):
+    for name in sys.argv[3:]:
         bundle.write(report_dir / name, arcname=name)
 PY
   digest="sha256:$(sha256sum "${MOCK_ARCHIVE_DIR}/${id}.zip" | awk '{print $1}')"
