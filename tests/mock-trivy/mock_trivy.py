@@ -19,6 +19,8 @@ def main() -> int:
     output_format = argument("--format")
 
     if output_format == "spdx-json":
+        if os.environ.get("MOCK_ALLOW_SBOM", "true") != "true":
+            raise RuntimeError("SBOM generation was disabled for this test")
         output.write_text(
             json.dumps({"spdxVersion": "SPDX-2.3", "packages": []}),
             encoding="utf-8",

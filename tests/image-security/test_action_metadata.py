@@ -30,6 +30,35 @@ class ImageSecurityMetadataTest(unittest.TestCase):
         upload = self.document.split("uses: actions/upload-artifact@", 1)[1]
         self.assertIn("retention-days: ${{ inputs.retention-days }}", upload)
 
+    def test_generate_sbom_input_default_and_forwarding(self):
+        block = self.document.split("  generate-sbom:\n", 1)[1].split(
+            "\n  upload-artifact:", 1
+        )[0]
+        self.assertIn('default: "true"', block)
+        self.assertIn("required: false", block)
+        self.assertIn("exactly true or false", block)
+        self.assertIn(
+            "GENERATE_SBOM: ${{ inputs.generate-sbom }}", self.document
+        )
+
+    def test_generate_sbom_controls_verification_and_upload_paths(self):
+        verify = self.document.split("id: verify-reports", 1)[1].split(
+            "    - name: Upload security reports\n", 1
+        )[0]
+        self.assertIn("GENERATE_SBOM: ${{ inputs.generate-sbom }}", verify)
+        self.assertIn('if [[ "${GENERATE_SBOM}" == "true" ]]', verify)
+        self.assertIn("reports+=(sbom.spdx.json)", verify)
+
+        with_sbom, without_sbom = self.document.split(
+            "    - name: Upload security reports without SBOM\n", 1
+        )
+        self.assertIn("inputs.generate-sbom == 'true'", with_sbom)
+        self.assertIn("/sbom.spdx.json", with_sbom)
+        self.assertIn("inputs.generate-sbom == 'false'", without_sbom)
+        self.assertNotIn("/sbom.spdx.json", without_sbom)
+        self.assertIn("/trivy.json", without_sbom)
+        self.assertIn("/baseline-report.json", without_sbom)
+
     def test_hosted_matrix_verifies_current_attempt_artifacts(self):
         workflow = WORKFLOW.read_text(encoding="utf-8")
         verify = VERIFY_ARTIFACTS.read_text(encoding="utf-8")
@@ -37,6 +66,12 @@ class ImageSecurityMetadataTest(unittest.TestCase):
         self.assertIn("Verify artifact availability and retention with bounded retries", workflow)
         self.assertIn("RUN_ATTEMPT: ${{ github.run_attempt }}", workflow)
         self.assertIn('retention-days: "7"', workflow)
+        self.assertIn('generate-sbom: "false"', workflow)
+        self.assertIn('generate-sbom: "yes"', workflow)
+        self.assertIn("composite-no-sbom${suffix}", verify)
+        self.assertIn("composite-invalid-sbom${suffix}", verify)
+        self.assertIn("expected_reports=(trivy.json baseline-report.json)", verify)
+        self.assertIn('test ! -e "${extracted}/sbom.spdx.json"', verify)
         self.assertIn("github.run_attempt", workflow)
         self.assertIn("clean_snapshots", verify)
         self.assertIn("--paginate", verify)

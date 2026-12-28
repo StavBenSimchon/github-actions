@@ -102,6 +102,36 @@ jobs:
           jq -e '.status == "disabled"' \
             "${REPORT_DIR}/baseline-report.json"
 
+      - name: Consume composite action without SBOM generation
+        id: no-sbom-consumer
+        uses: ./.github/actions/image-security
+        with:
+          image: image-security-fixture:composite
+          artifact-name: composite-no-sbom-${{ github.run_attempt }}
+          trivy-image: image-security-mock-trivy:composite
+          generate-sbom: "false"
+          fail-on-findings: "false"
+
+      - name: Verify reports without SBOM
+        env:
+          REPORT_DIR: ${{ steps.no-sbom-consumer.outputs.report-dir }}
+        run: |
+          jq -e '.Results[0].Vulnerabilities[0].VulnerabilityID == "MOCK-1"' \
+            "${REPORT_DIR}/trivy.json"
+          jq -e '.status == "disabled"' \
+            "${REPORT_DIR}/baseline-report.json"
+          test ! -e "${REPORT_DIR}/sbom.spdx.json"
+
+      - name: Consume composite action with invalid SBOM input
+        id: invalid-sbom
+        continue-on-error: true
+        uses: ./.github/actions/image-security
+        with:
+          image: image-security-fixture:composite
+          artifact-name: composite-invalid-sbom-${{ github.run_attempt }}
+          trivy-image: image-security-mock-trivy:composite
+          generate-sbom: "yes"
+
       - name: Consume composite action in blocking mode
         id: blocking-consumer
         continue-on-error: true
@@ -252,6 +282,8 @@ jobs:
         run: |
           test "${{ steps.missing-reports.outcome }}" = "failure"
           test "${{ steps.invalid-retention.outcome }}" = "failure"
+          test "${{ steps.invalid-sbom.outcome }}" = "failure"
+          test -z "${{ steps.invalid-sbom.outputs.report-dir }}"
           test ! -e "${MISSING_REPORT_DIR}/trivy.json"
           test ! -e "${MISSING_REPORT_DIR}/sbom.spdx.json"
           test -s "${MISSING_REPORT_DIR}/baseline-report.json"

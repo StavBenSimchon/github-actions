@@ -1,5 +1,5 @@
 name: "Image security reports"
-description: "Scan a local container image with Trivy, generate an SPDX SBOM, and upload security reports"
+description: "Scan a local container image with Trivy, optionally generate an SPDX SBOM, and upload security reports"
 inputs:
   image:
     description: "Local container image reference to scan"
@@ -27,8 +27,12 @@ inputs:
     description: "Exclude vulnerabilities without a fixed version"
     required: false
     default: "false"
+  generate-sbom:
+    description: "Generate and upload an SPDX SBOM (exactly true or false)"
+    required: false
+    default: "true"
   upload-artifact:
-    description: "Upload the JSON vulnerability report, SPDX SBOM, and baseline evaluation report"
+    description: "Upload the JSON vulnerability report, baseline evaluation report, and SBOM when enabled"
     required: false
     default: "true"
   retention-days:
@@ -41,7 +45,7 @@ inputs:
     default: "aquasec/trivy@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36"
 outputs:
   report-dir:
-    description: "Directory containing trivy.json, sbom.spdx.json, and baseline-report.json"
+    description: "Directory containing security reports, including sbom.spdx.json when enabled"
     value: ${{ steps.security.outputs.report-dir }}
   baseline-report:
     description: "Path to the sanitized baseline evaluation report"
@@ -71,6 +75,7 @@ runs:
         BASELINE_FILE: ${{ inputs.baseline-file }}
         SCANNERS: ${{ inputs.scanners }}
         IGNORE_UNFIXED: ${{ inputs.ignore-unfixed }}
+        GENERATE_SBOM: ${{ inputs.generate-sbom }}
         RETENTION_DAYS: ${{ inputs.retention-days }}
         TRIVY_IMAGE: ${{ inputs.trivy-image }}
       run: bash "${{ github.action_path }}/action.sh"
@@ -81,8 +86,13 @@ runs:
       shell: bash
       env:
         REPORT_DIR: ${{ steps.security.outputs.report-dir }}
+        GENERATE_SBOM: ${{ inputs.generate-sbom }}
       run: |
-        for name in trivy.json sbom.spdx.json baseline-report.json; do
+        reports=(trivy.json baseline-report.json)
+        if [[ "${GENERATE_SBOM}" == "true" ]]; then
+          reports+=(sbom.spdx.json)
+        fi
+        for name in "${reports[@]}"; do
           if [[ ! -s "${REPORT_DIR}/${name}" ]]; then
             echo "Required security report is missing or empty: ${name}" >&2
             exit 1
@@ -90,13 +100,24 @@ runs:
         done
 
     - name: Upload security reports
-      if: ${{ always() && inputs.upload-artifact == 'true' && steps.verify-reports.outcome == 'success' }}
+      if: ${{ always() && inputs.upload-artifact == 'true' && inputs.generate-sbom == 'true' && steps.verify-reports.outcome == 'success' }}
       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
       with:
         name: ${{ inputs.artifact-name }}
         path: |
           ${{ steps.security.outputs.report-dir }}/trivy.json
           ${{ steps.security.outputs.report-dir }}/sbom.spdx.json
+          ${{ steps.security.outputs.report-dir }}/baseline-report.json
+        if-no-files-found: error
+        retention-days: ${{ inputs.retention-days }}
+
+    - name: Upload security reports without SBOM
+      if: ${{ always() && inputs.upload-artifact == 'true' && inputs.generate-sbom == 'false' && steps.verify-reports.outcome == 'success' }}
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      with:
+        name: ${{ inputs.artifact-name }}
+        path: |
+          ${{ steps.security.outputs.report-dir }}/trivy.json
           ${{ steps.security.outputs.report-dir }}/baseline-report.json
         if-no-files-found: error
         retention-days: ${{ inputs.retention-days }}

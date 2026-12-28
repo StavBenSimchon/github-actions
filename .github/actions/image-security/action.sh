@@ -16,10 +16,16 @@ SCANNERS="${SCANNERS:-vuln,secret}"
 FAIL_ON_FINDINGS="${FAIL_ON_FINDINGS:-false}"
 BASELINE_FILE="${BASELINE_FILE:-}"
 IGNORE_UNFIXED="${IGNORE_UNFIXED:-false}"
+GENERATE_SBOM="${GENERATE_SBOM-true}"
 TRIVY_IMAGE="${TRIVY_IMAGE:-aquasec/trivy@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36}"
 RETENTION_DAYS="${RETENTION_DAYS:-30}"
 RUNNER_TEMP="${RUNNER_TEMP:-/tmp}"
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+
+if [[ "${GENERATE_SBOM}" != "true" && "${GENERATE_SBOM}" != "false" ]]; then
+  echo "GENERATE_SBOM must be exactly true or false" >&2
+  exit 2
+fi
 
 if [[ ! "${RETENTION_DAYS}" =~ ^[0-9]+$ ]]; then
   echo "RETENTION_DAYS must be an integer from 1 to 3650" >&2
@@ -111,13 +117,15 @@ docker run --rm \
 SCAN_STATUS=$?
 set -e
 
-# Generate the SBOM even when findings made the scan fail.
-docker run --rm \
-  -v "${WORK_DIR}:/artifacts" \
-  -v "${CACHE_DIR}:/root/.cache" \
-  "${TRIVY_IMAGE}" \
-  image --input /artifacts/image.tar \
-  --scanners vuln --format spdx-json --output /artifacts/sbom.spdx.json
+# Generate the SBOM even when findings made the scan fail, unless disabled.
+if [[ "${GENERATE_SBOM}" == "true" ]]; then
+  docker run --rm \
+    -v "${WORK_DIR}:/artifacts" \
+    -v "${CACHE_DIR}:/root/.cache" \
+    "${TRIVY_IMAGE}" \
+    image --input /artifacts/image.tar \
+    --scanners vuln --format spdx-json --output /artifacts/sbom.spdx.json
+fi
 
 if [[ -n "${BASELINE_FILE}" ]]; then
   if [[ "${SCAN_STATUS}" -ne 0 ]]; then

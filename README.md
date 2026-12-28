@@ -16,7 +16,7 @@ See the canonical [Home Platform Architecture](https://github.com/StavBenSimchon
 
 ### `image-security`
 
-Exports a local image, scans it with Trivy without mounting the Docker socket, generates an SPDX SBOM, and uploads JSON reports. The image archive is deleted automatically. It requires a **Linux runner with Linux Docker**; other runner operating systems are rejected explicitly. Baseline evaluation also requires `python3` on the runner (available on GitHub-hosted Ubuntu runners).
+Exports a local image, scans it with Trivy without mounting the Docker socket, generates an SPDX SBOM by default, and uploads JSON reports. The image archive is deleted automatically. It requires a **Linux runner with Linux Docker**; other runner operating systems are rejected explicitly. Baseline evaluation also requires `python3` on the runner (available on GitHub-hosted Ubuntu runners).
 
 | input | default | what |
 |---|---|---|
@@ -27,13 +27,14 @@ Exports a local image, scans it with Trivy without mounting the Docker socket, g
 | `baseline-file` | `""` | optional reviewed baseline JSON; enables new/expired HIGH/CRITICAL enforcement |
 | `scanners` | `vuln,secret` | Trivy scanners to enable |
 | `ignore-unfixed` | `false` | exclude vulnerabilities without a fixed version |
-| `upload-artifact` | `true` | upload `trivy.json`, `sbom.spdx.json`, and `baseline-report.json` |
+| `generate-sbom` | `true` | generate and upload `sbom.spdx.json`; exactly `true` or `false` |
+| `upload-artifact` | `true` | upload `trivy.json` and `baseline-report.json`, plus `sbom.spdx.json` when enabled |
 | `retention-days` | `30` | uploaded artifact retention in days; integer from `1` to `3650` |
 | `trivy-image` | digest-pinned Trivy | override for controlled testing |
 
 | output | what |
 |---|---|
-| `report-dir` | directory containing the three reports |
+| `report-dir` | directory containing the security reports; includes the SBOM only when enabled |
 | `baseline-report` | path to the sanitized baseline evaluation report |
 | `baseline-status` | `pass`, `fail`, `disabled`, or `error` |
 | `new-findings` | number of new HIGH/CRITICAL findings; empty if evaluation did not run |
@@ -41,6 +42,8 @@ Exports a local image, scans it with Trivy without mounting the Docker socket, g
 | `baselined-findings` | number of unexpired reviewed findings; empty if evaluation did not run |
 
 `retention-days` is validated as an integer from `1` through `3650` and forwarded to `actions/upload-artifact`; invalid values fail before scanning. It does not change local report or baseline retention behavior.
+
+`generate-sbom` accepts exactly the lowercase strings `true` and `false`; any other value, including an explicitly empty value, fails before image export or scanning. When unset, it defaults to `true` and preserves SBOM creation and upload. When `false`, no SBOM command runs, no SBOM file is created or output, and artifact upload contains only `trivy.json` and `baseline-report.json`. Trivy vulnerability scanning and baseline evaluation are unchanged in both modes.
 
 Without `baseline-file`, `fail-on-findings` behaves exactly as before and the baseline report has status `disabled`. Supplying a baseline takes precedence over `fail-on-findings`: Trivy's finding exit is disabled and the action fails only for **new** or **expired** HIGH/CRITICAL vulnerabilities, secrets, or misconfigurations. Lower-severity findings remain in `trivy.json` but do not block baseline mode. Unexpired baselined findings are reported with their review metadata and do not block. Malformed baseline/report JSON and infrastructure failures still fail; an infrastructure exit status is preserved rather than misreported as a finding.
 
@@ -59,6 +62,13 @@ Without `baseline-file`, `fail-on-findings` behaves exactly as before and the ba
     artifact-name: my-app-security-reviewed
     baseline-file: .github/security-baseline.json
     retention-days: "14" # Optional; defaults to 30. Valid range: 1-3650.
+
+# Scan and evaluate reports without generating or uploading an SBOM.
+- uses: StavBenSimchon/github-actions/.github/actions/image-security@<commit-sha> # <version-tag>
+  with:
+    image: my-app:ci
+    artifact-name: my-app-security-no-sbom
+    generate-sbom: "false"
 ```
 
 #### Baseline schema
@@ -87,7 +97,7 @@ Fingerprints are SHA-256 hashes (prefixed with `sha256:`) of compact, key-sorted
 - secret: `type`, `id` (`RuleID`), `target`, `start_line` (`StartLine`), `end_line` (`EndLine`), and `occurrence` (a domain-separated SHA-256 of `Match`, falling back to `Code`);
 - misconfiguration: `type`, `id` (`ID`), `target`, `avd_id` (`AVDID`), `query` (`Query`), `resource`, `provider`, `service`, `start_line`, and `end_line` (from `IacMetadata`, with line fallback to `CauseMetadata`).
 
-The simplest way to onboard is to run once with an empty baseline, then copy each reviewed fingerprint from `baseline-report.json` into the consumer-owned baseline. The evaluation report never copies secret `Code`, `Match`, or their occurrence digest. Credential rotation therefore produces a new fingerprint. Secrets without `Match`/`Code`, and misconfigurations without resource or line metadata, have `baselinable: false` and always remain new/blocking rather than risking a shared exception. All three reports must be present and non-empty before upload; incomplete artifacts are rejected and are not uploaded. Artifact names must be non-hidden and cannot traverse outside the report directory.
+The simplest way to onboard is to run once with an empty baseline, then copy each reviewed fingerprint from `baseline-report.json` into the consumer-owned baseline. The evaluation report never copies secret `Code`, `Match`, or their occurrence digest. Credential rotation therefore produces a new fingerprint. Secrets without `Match`/`Code`, and misconfigurations without resource or line metadata, have `baselinable: false` and always remain new/blocking rather than risking a shared exception. All enabled reports must be present and non-empty before upload; incomplete artifacts are rejected and are not uploaded. Artifact names must be non-hidden and cannot traverse outside the report directory.
 
 ### `build-push-docker`
 
